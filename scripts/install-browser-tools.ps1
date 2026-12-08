@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
     Installs the browser tools beside the host: Node and Chrome DevTools MCP, pinned and
-    hash-checked, without npm. Google Chrome is installed separately.
+    hash-checked, without npm. Google Chrome is installed separately. The release zip holds both
+    archives beside this script, so nothing is downloaded.
 
     powershell -NoProfile -ExecutionPolicy Bypass -File install-browser-tools.ps1
 
@@ -20,7 +21,9 @@ function Get-Archive([string]$Name, [string]$Url, [string]$Sha256) {
     if (Test-Path -LiteralPath $offline) { Copy-Item -LiteralPath $offline -Destination $path -Force }
     elseif (-not (Test-Path -LiteralPath $path)) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $path -TimeoutSec 120
+        try { Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $path -TimeoutSec 120 } catch {
+            throw "Could not download $Name. Without network access, put it beside this script, as the release zip does."
+        }
     }
     if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $Sha256) {
         Remove-Item -LiteralPath $path

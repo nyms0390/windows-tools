@@ -63,16 +63,19 @@ statement failed. One command runs at a time; a second waits for the first to en
 ## Browser tools
 
 When installed, `tools/list` adds Chrome DevTools MCP's tools with `browser_` before each name, their schemas as the
-server lists them. A call runs like `exec.run`: one action at a time, only under the lease, its target in `_meta`.
-`result` is the server's own `tools/call` result (`content`, `isError`). A call the server refuses comes back
-`invalid_arguments`, `not_sent`. A call stopped when the lease ends or the caller leaves (`cancelled`), after 60
+server lists them. Listing them starts their server, so until a `tools/list` has been made under the lease they are
+left out: a controller lists tools again after `control.resume`. A call runs like `exec.run`: one action at a time, only under the lease, its target in `_meta`.
+`result` is the server's own `tools/call` result (`content`, `isError`). A call the server refuses as unreadable or unknown
+(JSON-RPC -32700, -32600, -32601 or -32602) comes back `invalid_arguments`, `not_sent`; any other JSON-RPC error comes
+back `server_error`, `unknown`, and the server keeps running. A call stopped when the lease ends or the caller leaves (`cancelled`), after 60
 seconds (`timed_out`), or whose server exits (`exited`) comes back `unknown`; the server and its Chrome are ended,
 and the next call starts them again.
 
 ## Who is let in
 
 One token of at least 32 characters, made by `--install` and sent as `Authorization: Bearer`. A request without it
-gets 401 with an RFC 6750 challenge. A browser Origin other than the host's own is refused, and so is a request that
+gets 401 with an RFC 6750 challenge. The host serves 64 connections at once, at most 16 from one address; a
+connection past either limit is closed at once. A browser Origin other than the host's own is refused, and so is a request that
 names another host than the address given to `--install`. A command has all of the user's access, so the token is the
 key to the machine.
 

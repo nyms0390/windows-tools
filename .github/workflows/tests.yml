@@ -36,6 +36,8 @@ jobs:
       # The host's tests start real PowerShell processes inside job objects.
       - run: cargo test --manifest-path rust/Cargo.toml --workspace --locked
       - run: cargo build --manifest-path rust/Cargo.toml --release --locked
+      # The installer as a release zip holds it: offline, beside the executable just built.
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/windows_tools_install.ps1 -Installer scripts/install-windows-tools.cmd -Exe rust/target/release/windows-tools-host.exe
       # The executable a release attaches.
       - uses: actions/upload-artifact@v7.0.2
         with:

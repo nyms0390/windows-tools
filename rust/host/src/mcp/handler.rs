@@ -45,12 +45,25 @@ impl ServerHandler for Handler {
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let mut tools = catalog::TOOLS.clone();
-        // Tools that cannot be listed are left out; the host's own still work.
-        if let Some(relay) = self.adapter.browser.clone()
-            && let Ok(Ok(listed)) =
-                tokio::task::spawn_blocking(move || relay.tools().map(<[_]>::to_vec)).await
-        {
-            tools.extend(listed.iter().filter_map(catalog::relayed));
+        // Tools that cannot be listed are left out; the host's own still work. Listing them the
+        // first time starts their server, which happens only under the lease, as a call does.
+        if let Some(relay) = self.adapter.browser.clone() {
+            let toolset = self.adapter.tools.clone();
+            let listed = tokio::task::spawn_blocking(move || {
+                if let Some(listed) = relay.listed() {
+                    return Some(listed.to_vec());
+                }
+                let epoch = toolset.lease.epoch();
+                if !toolset.lease.owns(epoch) {
+                    return None;
+                }
+                let stop = || !toolset.lease.owns(epoch);
+                relay.tools(&stop).ok().map(<[_]>::to_vec)
+            })
+            .await;
+            if let Ok(Some(listed)) = listed {
+                tools.extend(listed.iter().filter_map(catalog::relayed));
+            }
         }
         Ok(ListToolsResult::with_all_items(tools))
     }

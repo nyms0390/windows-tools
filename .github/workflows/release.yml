@@ -27,9 +27,34 @@ jobs:
         with:
           name: windows-tools-host
           path: dist
+      # One zip that installs with no network: the host, its installer with the host's version and
+      # SHA-256 written in, and the browser tools' installer with the archives it would download.
+      - name: Assemble the offline zip
+        run: |
+          set -euo pipefail
+          bundle="windows-tools-$GITHUB_REF_NAME"
+          mkdir -p "dist/$bundle"
+          cp dist/windows-tools-host.exe scripts/install-browser-tools.ps1 "dist/$bundle/"
+          sha=$(sha256sum dist/windows-tools-host.exe | cut -d' ' -f1)
+          sed -e "s/\$version = 'unreleased';/\$version = '$GITHUB_REF_NAME';/" \
+              -e "s/\$expected = 'unreleased';/\$expected = '$sha';/" \
+              scripts/install-windows-tools.cmd > "dist/$bundle/install-windows-tools.cmd"
+          grep -q "\$expected = '$sha';" "dist/$bundle/install-windows-tools.cmd"
+          grep -q "\$version = '$GITHUB_REF_NAME';" "dist/$bundle/install-windows-tools.cmd"
+          # Version and SHA-256 as install-browser-tools.ps1 pins them.
+          pinned() { grep -oP "^\\\$$1 = @\{.*$2 = '\K[^']+" scripts/install-browser-tools.ps1; }
+          node_version=$(pinned node Version) node_sha=$(pinned node Sha256)
+          server_version=$(pinned server Version) server_sha=$(pinned server Sha256)
+          node_zip="node-v$node_version-win-x64.zip"
+          server_tgz="chrome-devtools-mcp-$server_version.tgz"
+          curl -fsSL --retry 3 -o "dist/$bundle/$node_zip" "https://nodejs.org/dist/v$node_version/$node_zip"
+          curl -fsSL --retry 3 -o "dist/$bundle/$server_tgz" "https://registry.npmjs.org/chrome-devtools-mcp/-/$server_tgz"
+          ( cd "dist/$bundle" && printf '%s  %s\n%s  %s\n' "$node_sha" "$node_zip" "$server_sha" "$server_tgz" | sha256sum -c - )
+          ( cd dist && zip -qr "$bundle.zip" "$bundle" && sha256sum "$bundle.zip" windows-tools-host.exe > SHA256SUMS )
       # The notes are the annotated tag's message.
       - env:
           GH_TOKEN: ${{ github.token }}
         run: >-
-          gh release create "$GITHUB_REF_NAME" dist/windows-tools-host.exe
+          gh release create "$GITHUB_REF_NAME"
+          "dist/windows-tools-$GITHUB_REF_NAME.zip" dist/windows-tools-host.exe dist/SHA256SUMS
           --verify-tag --title "$GITHUB_REF_NAME" --notes-from-tag

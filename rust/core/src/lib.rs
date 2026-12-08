@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::{
-    Mutex, MutexGuard,
+    Mutex, MutexGuard, PoisonError, TryLockError,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -118,7 +118,9 @@ impl Lease {
     }
     /// The state as of `now`: a lease whose deadline passed has ended, whoever looks first.
     fn at(&self, now: Instant) -> MutexGuard<'_, LeaseState> {
-        let mut state = self.state.lock().unwrap();
+        // Nothing panics while the state is held, and every change leaves it whole, so a poisoned
+        // lock is taken as it is rather than failing every later call.
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.deadline.is_some_and(|deadline| deadline <= now) {
             Self::end(&mut state, Revocation::Expired);
         }
@@ -256,7 +258,10 @@ impl Toolset {
         let mut value = self.session.describe(&self.target(), self.lease.human());
         value["capabilities"] = json!(CAPABILITIES);
         value["lastRevocation"] = json!(self.lease.last_revocation());
-        value["desktopBusy"] = json!(self.operations.try_lock().is_err());
+        value["desktopBusy"] = json!(matches!(
+            self.operations.try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
         value
     }
     /// A call names the target it is meant for; one for another session or epoch is refused.
@@ -326,7 +331,12 @@ impl Toolset {
     ) -> RpcResult {
         let target = target.unwrap_or_else(|| self.target());
         self.selected(&target)?;
-        let _operation = self.operations.lock().unwrap();
+        // The lock guards no data: an action that panicked leaves nothing half done here, and the
+        // next action still runs.
+        let _operation = self
+            .operations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let epoch = self.lease.epoch();
         if !self.lease.owns(epoch) {
             return Err(RpcError::unsent(

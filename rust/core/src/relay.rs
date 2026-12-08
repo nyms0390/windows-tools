@@ -43,11 +43,13 @@ impl Relay {
         name.starts_with(self.prefix)
     }
     /// The server's tools, each name prefixed. Listed once: they do not change while it runs.
-    pub fn tools(&self) -> Result<&[Value], RpcError> {
+    /// Listing starts the server when it is not running, so the caller says when to stop, as for
+    /// a call.
+    pub fn tools(&self, stop: &dyn Fn() -> bool) -> Result<&[Value], RpcError> {
         if let Some(listed) = self.listed.get() {
             return Ok(listed);
         }
-        let listed = self.request("tools/list", json!({}), START, &|| false)?;
+        let listed = self.request("tools/list", json!({}), START, stop)?;
         let tools = listed["tools"]
             .as_array()
             .ok_or_else(|| RpcError::unsent("protocol_error", "The tools list had no tools."))?
@@ -73,7 +75,7 @@ impl Relay {
         self.request("tools/call", params, CALL, stop)
     }
     /// A request that did not come back ends the server: what it left half done goes with it, and
-    /// the next request starts it again.
+    /// the next request starts it again. One the server answered with an error keeps it.
     fn request(
         &self,
         method: &str,
@@ -81,7 +83,14 @@ impl Relay {
         within: Duration,
         stop: &dyn Fn() -> bool,
     ) -> RpcResult {
-        let mut server = self.server.lock().unwrap();
+        let mut server = self.server.lock().unwrap_or_else(|poisoned| {
+            // A request that panicked may have left the server half way through it: end it, and
+            // the next request starts it again.
+            let mut server = poisoned.into_inner();
+            *server = None;
+            server
+        });
+        self.server.clear_poison();
         if server.is_none() {
             *server = Some(self.started(stop)?);
         }
@@ -90,10 +99,9 @@ impl Relay {
             .as_mut()
             .unwrap()
             .request(method, params, deadline, stop);
-        if result
-            .as_ref()
-            .is_err_and(|error| error.code != "invalid_arguments")
-        {
+        if result.as_ref().is_err_and(|error| {
+            !matches!(error.code.as_str(), "invalid_arguments" | "server_error")
+        }) {
             *server = None;
         }
         result
@@ -120,6 +128,16 @@ impl Relay {
             .send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
             .map_err(unsent)?;
         Ok(server)
+    }
+}
+
+/// A JSON-RPC error the server answered with. Only the codes for a request it could not read or
+/// take mean that nothing ran; any other error may come after the tool did part of its work.
+fn refused(error: &Value) -> RpcError {
+    let message = error["message"].as_str().unwrap_or("The call was refused.");
+    match error["code"].as_i64() {
+        Some(-32700 | -32600 | -32601 | -32602) => invalid(message),
+        _ => RpcError::unknown("server_error", message),
     }
 }
 
@@ -168,8 +186,7 @@ impl Server {
             match self.started.replies.recv_timeout(POLL) {
                 Ok(reply) if reply["id"] == id => {
                     if let Some(error) = reply.get("error") {
-                        let message = error["message"].as_str().unwrap_or("The call was refused.");
-                        return Err(invalid(message));
+                        return Err(refused(error));
                     }
                     return Ok(reply["result"].clone());
                 }
@@ -237,7 +254,12 @@ mod tests {
                         request["params"]["name"].as_str(),
                     ) {
                         (_, Some("hang")) => continue,
-                        (_, Some("bad")) => json!({"id": id, "error": {"message": "no such tool"}}),
+                        (_, Some("bad")) => {
+                            json!({"id": id, "error": {"code": -32602, "message": "no such tool"}})
+                        }
+                        (_, Some("broken")) => {
+                            json!({"id": id, "error": {"code": -32603, "message": "it failed"}})
+                        }
                         (Some("tools/list"), _) => {
                             json!({"id": id, "result": {"tools": [{"name": "click"}]}})
                         }
@@ -263,8 +285,8 @@ mod tests {
     #[test]
     fn tools_are_listed_once_under_the_prefix_and_called_by_their_own_name() {
         let (relay, fake) = relay();
-        assert_eq!(relay.tools().unwrap()[0]["name"], "browser_click");
-        assert_eq!(relay.tools().unwrap().len(), 1);
+        assert_eq!(relay.tools(&|| false).unwrap()[0]["name"], "browser_click");
+        assert_eq!(relay.tools(&|| false).unwrap().len(), 1);
         let result = relay
             .call("browser_click", json!({"uid": "1"}), &|| false)
             .unwrap();
@@ -282,6 +304,14 @@ mod tests {
                 .unwrap_err()
                 .delivery,
             "not_sent"
+        );
+        // An error that may follow part of the work is not reported as unsent; the server stays.
+        let error = relay
+            .call("browser_broken", json!({}), &|| false)
+            .unwrap_err();
+        assert_eq!(
+            (error.code.as_str(), error.delivery.as_str()),
+            ("server_error", "unknown")
         );
         assert_eq!(fake.ended.load(Ordering::SeqCst), 0);
         let stop = AtomicBool::new(false);

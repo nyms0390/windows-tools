@@ -23,9 +23,11 @@ when they are installed.
 ## Install
 
 The installer prints the key to this computer, so first make sure no controller is watching the screen: no task
-running and no live view open. Then, as the Windows user whose desktop the controller drives:
+running and no live view open. Nothing is downloaded on the Windows computer, so it needs no access to GitHub or the
+internet. Copy a release's `windows-tools-<version>.zip` to it, unzip it, then, as the Windows user whose desktop the
+controller drives:
 
-1. Run [install-windows-tools.cmd](scripts/install-windows-tools.cmd). To choose the address the controller reaches,
+1. Run `install-windows-tools.cmd` from the unzipped folder. To choose the address the controller reaches,
    pass it: `install-windows-tools.cmd <IPv4>`. Otherwise the installer uses the computer's one IPv4 address, or asks
    when there are several.
 2. Give the line it prints to the controller:
@@ -34,17 +36,18 @@ running and no live view open. Then, as the Windows user whose desktop the contr
    https://<token>@<IPv4>:8767/<certificate SHA-256>
    ```
 
-The installer downloads the release it names, checks its SHA-256 and puts it in `%LOCALAPPDATA%\Programs\WindowsTools\`.
-It makes a token and a certificate once, then starts the host now and at each sign-in.
+The installer checks the `windows-tools-host.exe` beside it against the SHA-256 the release wrote into it and puts it
+in `%LOCALAPPDATA%\Programs\WindowsTools\`. It makes a token and a certificate once, then starts the host now and at
+each sign-in. The installer in this repository is not stamped with a release and refuses to run; use the one in the
+zip, or build and run `windows-tools-host.exe --install <IPv4>` yourself (see Build).
 
-- **Offline:** put that release's `windows-tools-host.exe` from the
-  [releases](https://github.com/Doge-is-Dope/windows-tools/releases) beside the installer.
 - **Antivirus and firewall:** the host runs on 64-bit Windows 10 or later and is unsigned, so antivirus or
   SmartScreen may ask before it first runs. A firewall may need an administrator to allow port 8767 once.
 
 ### Update, move or reset
 
-- **Update:** run the new release's installer. The token and certificate are kept, so the line stays the same.
+- **Update:** unzip the new release and run its installer. The token and certificate are kept, so the line stays
+  the same.
 - **New address:** run the installer again with the new IPv4. Only the address in the line changes.
 - **New token:** delete `%LOCALAPPDATA%\WindowsTools\state` and run the installer again. The line changes, and the
   controller needs the new one.
@@ -60,9 +63,9 @@ rmdir /S /Q "%LOCALAPPDATA%\WindowsTools"
 
 ### Browser tools
 
-Optional. Run `scripts\install-browser-tools.ps1` as the same user: it puts pinned, hash-checked Node and
-[Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) beside the host, without npm. Install
-Google Chrome separately, then restart the host. The server starts at the first browser call and opens Chrome in a
+Optional. Run `install-browser-tools.ps1` from the unzipped release as the same user: it puts pinned, hash-checked
+Node and [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) beside the host, without npm,
+from the archives in the zip, so nothing is downloaded. Install Google Chrome separately, then restart the host. The server starts at the first browser call and opens Chrome in a
 profile of its own, without the user's tabs or sign-ins. A call stopped by the lease or its 60-second deadline ends
 the server and that Chrome with it; the next call starts them again.
 
