@@ -6,7 +6,7 @@ use std::{
     collections::HashMap,
     io::Read,
     process::{Command, Stdio},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -116,7 +116,7 @@ impl Execution for Jobs {
             Duration::from_millis(script.timeout_ms),
             stop,
         );
-        let mut d = job.lock().unwrap();
+        let mut d = record(&job);
         let (output, cut) = d.output.end();
         Ok(json!({
             "state": d.state,
@@ -128,20 +128,21 @@ impl Execution for Jobs {
         }))
     }
 }
+/// What a job has recorded so far. Each write to it is whole, so one a panicking thread left is
+/// still read.
+fn record(job: &Job) -> MutexGuard<'_, Data> {
+    job.lock().unwrap_or_else(PoisonError::into_inner)
+}
 fn pump<R: Read>(mut stream: R, job: Arc<Job>) {
     let mut decoder = Utf8Stream::default();
     let mut bytes = [0; 4096];
     loop {
         match stream.read(&mut bytes) {
             Ok(0) => {
-                job.lock().unwrap().output.push(&decoder.push(&[], true));
+                record(&job).output.push(&decoder.push(&[], true));
                 break;
             }
-            Ok(n) => job
-                .lock()
-                .unwrap()
-                .output
-                .push(&decoder.push(&bytes[..n], false)),
+            Ok(n) => record(&job).output.push(&decoder.push(&bytes[..n], false)),
             Err(_) => break,
         }
     }
@@ -221,7 +222,7 @@ fn execute(
             code,
         ))
     })();
-    let mut d = job.lock().unwrap();
+    let mut d = record(job);
     match result {
         Ok((state, code)) => {
             d.state = state.into();

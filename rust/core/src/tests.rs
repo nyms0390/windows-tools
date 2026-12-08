@@ -164,3 +164,16 @@ fn a_queued_call_without_a_target_runs_only_in_the_epoch_it_arrived_in() {
     });
     assert_eq!(held.1.load(Ordering::SeqCst), 1);
 }
+#[test]
+fn an_action_that_panicked_does_not_stop_the_next() {
+    let (d, f) = setup();
+    d.control(Control::Resume, &d.target()).unwrap();
+    let left = AtomicBool::new(false);
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        d.gated(None, &left, |_| panic!("an action failed"))
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(d.describe()["desktopBusy"], false);
+    assert_eq!(run(&d, &d.target()).unwrap()["exitCode"], 0);
+    assert_eq!(f.runs.load(Ordering::SeqCst), 1);
+}

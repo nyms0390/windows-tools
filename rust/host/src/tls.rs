@@ -9,15 +9,16 @@ use rcgen::{
 };
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs,
     io::{self, BufReader},
-    net::{Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::Semaphore};
 use tokio_rustls::{
     TlsAcceptor,
     rustls::{
@@ -182,18 +183,21 @@ pub async fn serve(
         }
     };
     eprintln!("Windows Tools listening on {address}:{PORT}");
-    let limit = Arc::new(tokio::sync::Semaphore::new(64));
+    let slots = Slots::new(CONNECTIONS, PER_ADDRESS);
     loop {
-        let permit = limit.clone().acquire_owned().await?;
         // A failed accept (a reset connection, no handles left) ends that connection, not the host.
-        let Ok((socket, _)) = listener.accept().await else {
+        let Ok((socket, peer)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        // No slot: the connection is closed at once, and the next one is accepted.
+        let Some(slot) = slots.take(peer.ip()) else {
             continue;
         };
         let acceptor = acceptor.clone();
         let service = TowerToHyperService::new(app.clone());
         tokio::spawn(async move {
-            let _permit = permit;
+            let _slot = slot;
             if let Ok(Ok(stream)) =
                 tokio::time::timeout(Duration::from_secs(5), acceptor.accept(socket)).await
             {
@@ -205,5 +209,88 @@ pub async fn serve(
                     .await;
             }
         });
+    }
+}
+
+/// Connections served at once, from all addresses.
+const CONNECTIONS: usize = 64;
+/// Connections served at once from one address. A connection is held for seconds before its token
+/// is checked, so without this one device on the network could fill every slot and starve the
+/// controller's heartbeats until its lease ran out.
+const PER_ADDRESS: usize = 16;
+
+/// Who holds which connection slots.
+struct Slots {
+    all: Arc<Semaphore>,
+    per_address: usize,
+    held: Arc<Mutex<HashMap<IpAddr, usize>>>,
+}
+/// One connection's slot, given back when it drops.
+struct Slot {
+    _all: tokio::sync::OwnedSemaphorePermit,
+    address: IpAddr,
+    held: Arc<Mutex<HashMap<IpAddr, usize>>>,
+}
+impl Slots {
+    fn new(all: usize, per_address: usize) -> Self {
+        Self {
+            all: Arc::new(Semaphore::new(all)),
+            per_address,
+            held: Arc::default(),
+        }
+    }
+    /// A slot for a connection from `address`, unless that address or the host is at its limit.
+    fn take(&self, address: IpAddr) -> Option<Slot> {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if held
+            .get(&address)
+            .is_some_and(|count| *count >= self.per_address)
+        {
+            return None;
+        }
+        let all = self.all.clone().try_acquire_owned().ok()?;
+        *held.entry(address).or_default() += 1;
+        Some(Slot {
+            _all: all,
+            address,
+            held: self.held.clone(),
+        })
+    }
+}
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = held.get_mut(&self.address) {
+            *count -= 1;
+            if *count == 0 {
+                held.remove(&self.address);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_address_cannot_take_every_slot() {
+        let slots = Slots::new(4, 2);
+        let (a, b, c): (IpAddr, IpAddr, IpAddr) = (
+            "10.0.0.1".parse().unwrap(),
+            "10.0.0.2".parse().unwrap(),
+            "10.0.0.3".parse().unwrap(),
+        );
+        let first = [slots.take(a).unwrap(), slots.take(a).unwrap()];
+        assert!(slots.take(a).is_none());
+        let second = [slots.take(b).unwrap(), slots.take(b).unwrap()];
+        // The host is full, whoever asks.
+        assert!(slots.take(c).is_none());
+        assert!(slots.held.lock().unwrap().get(&c).is_none());
+        drop(first);
+        let again = slots.take(a).unwrap();
+        assert_eq!(slots.held.lock().unwrap().get(&a), Some(&1));
+        drop((again, second));
+        assert!(slots.held.lock().unwrap().is_empty());
     }
 }
