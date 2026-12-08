@@ -4,6 +4,9 @@
 param([Parameter(Mandatory=$true)][string]$Installer, [Parameter(Mandatory=$true)][string]$Exe)
 
 $ErrorActionPreference = 'Stop'
+# Resolved now: the test runs from a temporary folder.
+$Installer = (Resolve-Path -LiteralPath $Installer).Path
+$Exe = (Resolve-Path -LiteralPath $Exe).Path
 $base = Join-Path ([IO.Path]::GetTempPath()) ('windows-tools-test-' + [guid]::NewGuid())
 $originalLocal = $env:LOCALAPPDATA
 $expected = (Get-FileHash -LiteralPath $Exe).Hash.ToLowerInvariant()
