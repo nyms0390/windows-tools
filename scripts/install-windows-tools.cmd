@@ -1,32 +1,28 @@
 @echo off
 setlocal
 title Install Windows Tools
+rem Installs the windows-tools-host.exe beside this file; nothing is downloaded. A release zip holds
+rem both, with the executable's version and SHA-256 written in below when the release is built.
 set "WT_INSTALLER_DIRECTORY=%~dp0"
 set "WT_ADDRESS=%~1"
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -Command ^
   "$ErrorActionPreference = 'Stop';" ^
-  "$version = 'v0.4.0';" ^
-  "$expected = '6db6f878dd9a49f66754c2a3ba96edf82740e74bc54fbac93a7c830cd262cc90';" ^
+  "$version = 'unreleased';" ^
+  "$expected = 'unreleased';" ^
   "$name = 'windows-tools-host.exe';" ^
-  "$url = 'https://github.com/Doge-is-Dope/windows-tools/releases/download/' + $version + '/' + $name;" ^
   "$directory = Join-Path $env:LOCALAPPDATA 'Programs\WindowsTools';" ^
   "$destination = Join-Path $directory $name;" ^
-  "$offline = Join-Path $env:WT_INSTALLER_DIRECTORY $name;" ^
+  "$source = Join-Path $env:WT_INSTALLER_DIRECTORY $name;" ^
   "$temporary = Join-Path $directory ([guid]::NewGuid().ToString() + '.tmp');" ^
   "try {" ^
+  "  if ($expected -notmatch '^[0-9a-f]{64}$') { throw 'This installer is not from a release. Use install-windows-tools.cmd from a release zip.' };" ^
   "  [void][IO.Directory]::CreateDirectory($directory);" ^
   "  if ((Test-Path -LiteralPath $destination) -and (Get-FileHash -LiteralPath $destination).Hash -eq $expected) {" ^
   "    Write-Host ('Windows Tools ' + $version + ' is already installed.');" ^
   "  } else {" ^
-  "    if (Test-Path -LiteralPath $offline -PathType Leaf) { Copy-Item -LiteralPath $offline -Destination $temporary } else {" ^
-  "      Write-Host ('Downloading Windows Tools ' + $version + '...');" ^
-  "      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12;" ^
-  "      $proxy = @{}; if ($env:HTTPS_PROXY) { $proxy.Proxy = $env:HTTPS_PROXY };" ^
-  "      try { Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $temporary -TimeoutSec 60 @proxy } catch {" ^
-  "        throw ('Download failed: ' + $_.Exception.Message + [Environment]::NewLine + 'Retry, or place the ' + $version + ' exe beside this installer and run it again.')" ^
-  "      }" ^
-  "    };" ^
-  "    if ((Get-FileHash -LiteralPath $temporary).Hash -ne $expected) { throw ('SHA-256 mismatch. Download the official ' + $version + ' exe and try again.') };" ^
+  "    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw ('No ' + $name + ' beside this installer. Unzip the whole ' + $version + ' release zip and run the installer from there.') };" ^
+  "    Copy-Item -LiteralPath $source -Destination $temporary;" ^
+  "    if ((Get-FileHash -LiteralPath $temporary).Hash -ne $expected) { throw ('SHA-256 mismatch: the ' + $name + ' beside this installer is not the ' + $version + ' release. Copy the release zip again.') };" ^
   "    Get-Process -Name 'windows-tools-host' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $destination } | Stop-Process -Force;" ^
   "    Start-Sleep -Milliseconds 500;" ^
   "    Move-Item -LiteralPath $temporary -Destination $destination -Force;" ^
