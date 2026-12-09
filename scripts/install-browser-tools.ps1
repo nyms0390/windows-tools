@@ -66,6 +66,12 @@ if ($installed -eq $server.Version) {
 $env:CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS = '1'
 & $nodeExe (Join-Path $browser 'package\build\src\bin\chrome-devtools-mcp.js') --version
 if ($LASTEXITCODE) { throw 'The browser tools could not start. Check that this computer allows node.exe beside the host to run.' }
+# The host lists the tools from this list before any lease. Listing starts the server, not Chrome.
+$hostExe = Join-Path $directory 'windows-tools-host.exe'
+if (Test-Path -LiteralPath $hostExe) { & $hostExe --list-browser-tools }
+if (-not (Test-Path -LiteralPath $hostExe) -or $LASTEXITCODE) {
+    Write-Warning 'The browser tools were not listed ahead; the host lists them under the first lease instead. Install the host first and run this script again to list them ahead.'
+}
 $chrome = 'Google\Chrome\Application\chrome.exe'
 if (-not (@($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA) | Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ $chrome)) })) {
     Write-Warning 'Google Chrome is not installed; the browser tools need it.'

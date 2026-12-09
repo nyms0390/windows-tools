@@ -63,8 +63,10 @@ statement failed. One command runs at a time; a second waits for the first to en
 ## Browser tools
 
 When installed, `tools/list` adds Chrome DevTools MCP's tools with `browser_` before each name, their schemas as the
-server lists them. Listing them starts their server, so until a `tools/list` has been made under the lease they are
-left out: a controller lists tools again after `control.resume`. A call runs like `exec.run`: one action at a time, only under the lease, its target in `_meta`.
+server lists them. The host lists them from `browser\tools.json` beside it, the server's own list, which
+`install-browser-tools.ps1` writes by running the host with `--list-browser-tools`; each start of the server lists them
+again and rewrites the file when they changed. Without that file, listing them starts their server, so until a
+`tools/list` has been made under the lease they are left out, and a controller lists tools again after `control.resume`. A call runs like `exec.run`: one action at a time, only under the lease, its target in `_meta`.
 `result` is the server's own `tools/call` result (`content`, `isError`). A call the server refuses as unreadable or unknown
 (JSON-RPC -32700, -32600, -32601 or -32602) comes back `invalid_arguments`, `not_sent`; any other JSON-RPC error comes
 back `server_error`, `unknown`, and the server keeps running. A call stopped when the lease ends or the caller leaves (`cancelled`), after 60

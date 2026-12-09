@@ -1,10 +1,14 @@
 //! Another MCP server's tools, relayed: a server on newline-delimited JSON-RPC that starts on
 //! first use and is ended, with everything it started, when a call is stopped or runs late.
+//!
+//! Its tools can be listed without starting it: the list a server gave last is kept in a file, and
+//! each start lists them again and rewrites the file when they changed.
 use crate::{RpcError, RpcResult, invalid};
 use serde_json::{Value, json};
 use std::io::Write;
+use std::path::PathBuf;
 use std::sync::{
-    Mutex, OnceLock,
+    Mutex, MutexGuard,
     mpsc::{Receiver, RecvTimeoutError},
 };
 use std::time::{Duration, Instant};
@@ -28,7 +32,9 @@ pub struct Relay {
     prefix: &'static str,
     start: Start,
     server: Mutex<Option<Server>>,
-    listed: OnceLock<Vec<Value>>,
+    /// The server's own `tools/list` result, as it gave it last.
+    listed: Mutex<Option<Value>>,
+    saved: Option<PathBuf>,
 }
 impl Relay {
     pub fn new(prefix: &'static str, start: Start) -> Self {
@@ -36,35 +42,80 @@ impl Relay {
             prefix,
             start,
             server: Mutex::new(None),
-            listed: OnceLock::new(),
+            listed: Mutex::new(None),
+            saved: None,
         }
+    }
+    /// Keeps the list in `path`: what it holds is listed until the server starts, and each start
+    /// rewrites it when the server lists something else. A missing or unreadable file is as none.
+    pub fn saved_at(mut self, path: PathBuf) -> Self {
+        let read = std::fs::read(&path).ok();
+        *self.listed.get_mut().unwrap() = read
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .filter(|listed| listed["tools"].is_array());
+        self.saved = Some(path);
+        self
     }
     pub fn owns(&self, name: &str) -> bool {
         name.starts_with(self.prefix)
     }
-    /// The server's tools, each name prefixed. Listed once: they do not change while it runs.
-    /// Listing starts the server when it is not running, so the caller says when to stop, as for
-    /// a call.
-    pub fn tools(&self, stop: &dyn Fn() -> bool) -> Result<&[Value], RpcError> {
-        if let Some(listed) = self.listed.get() {
-            return Ok(listed);
+    /// The server's tools, each name prefixed. Without a list kept from before, listing starts the
+    /// server, so the caller says when to stop, as for a call.
+    pub fn tools(&self, stop: &dyn Fn() -> bool) -> Result<Vec<Value>, RpcError> {
+        match self.listed() {
+            Some(listed) => Ok(listed),
+            None => self.refresh(stop),
         }
-        let listed = self.request("tools/list", json!({}), START, stop)?;
-        let tools = listed["tools"]
-            .as_array()
-            .ok_or_else(|| RpcError::unsent("protocol_error", "The tools list had no tools."))?
-            .iter()
-            .filter_map(|tool| {
-                let mut tool = tool.clone();
-                tool["name"] = json!(format!("{}{}", self.prefix, tool["name"].as_str()?));
-                Some(tool)
-            })
-            .collect();
-        Ok(self.listed.get_or_init(|| tools))
     }
-    /// The tools, if listed already.
-    pub fn listed(&self) -> Option<&[Value]> {
-        self.listed.get().map(Vec::as_slice)
+    /// The server's tools as it lists them itself, starting it when it is not running; a server
+    /// lists them each time it starts.
+    pub fn refresh(&self, stop: &dyn Fn() -> bool) -> Result<Vec<Value>, RpcError> {
+        drop(self.running(stop)?);
+        self.listed()
+            .ok_or_else(|| RpcError::unsent("protocol_error", "The tools list had no tools."))
+    }
+    /// The tools, if listed already, by this server or one before it.
+    pub fn listed(&self) -> Option<Vec<Value>> {
+        let listed = self
+            .listed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let tools = listed.as_ref()?["tools"].as_array()?;
+        Some(
+            tools
+                .iter()
+                .filter_map(|tool| {
+                    let mut tool = tool.clone();
+                    tool["name"] = json!(format!("{}{}", self.prefix, tool["name"].as_str()?));
+                    Some(tool)
+                })
+                .collect(),
+        )
+    }
+    /// Takes a list the server just gave, and keeps it in the file when it changed. A file that
+    /// cannot be written changes only what the next host run lists before the server starts.
+    fn remember(&self, listed: Value) -> Result<(), RpcError> {
+        if !listed["tools"].is_array() {
+            return Err(RpcError::unsent(
+                "protocol_error",
+                "The tools list had no tools.",
+            ));
+        }
+        let mut kept = self
+            .listed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if kept.as_ref() == Some(&listed) {
+            return Ok(());
+        }
+        if let Some(path) = &self.saved {
+            let temporary = path.with_extension("tmp");
+            let bytes = serde_json::to_vec_pretty(&listed).expect("JSON");
+            let _ =
+                std::fs::write(&temporary, bytes).and_then(|_| std::fs::rename(&temporary, path));
+        }
+        *kept = Some(listed);
+        Ok(())
     }
     /// Calls one tool by its prefixed name and returns the server's result as it came.
     pub fn call(&self, name: &str, args: Value, stop: &dyn Fn() -> bool) -> RpcResult {
@@ -83,17 +134,7 @@ impl Relay {
         within: Duration,
         stop: &dyn Fn() -> bool,
     ) -> RpcResult {
-        let mut server = self.server.lock().unwrap_or_else(|poisoned| {
-            // A request that panicked may have left the server half way through it: end it, and
-            // the next request starts it again.
-            let mut server = poisoned.into_inner();
-            *server = None;
-            server
-        });
-        self.server.clear_poison();
-        if server.is_none() {
-            *server = Some(self.started(stop)?);
-        }
+        let mut server = self.running(stop)?;
         let deadline = Instant::now() + within;
         let result = server
             .as_mut()
@@ -106,6 +147,22 @@ impl Relay {
         }
         result
     }
+    /// The server, started when it is not running.
+    fn running(&self, stop: &dyn Fn() -> bool) -> Result<MutexGuard<'_, Option<Server>>, RpcError> {
+        let mut server = self.server.lock().unwrap_or_else(|poisoned| {
+            // A request that panicked may have left the server half way through it: end it, and
+            // the next request starts it again.
+            let mut server = poisoned.into_inner();
+            *server = None;
+            server
+        });
+        self.server.clear_poison();
+        if server.is_none() {
+            *server = Some(self.started(stop)?);
+        }
+        Ok(server)
+    }
+    /// Starts the server and lists its tools, which keeps the list up to date for the next start.
     fn started(&self, stop: &dyn Fn() -> bool) -> Result<Server, RpcError> {
         let started = (self.start)().map_err(|error| {
             RpcError::unsent(
@@ -127,6 +184,10 @@ impl Relay {
         server
             .send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
             .map_err(unsent)?;
+        let listed = server
+            .request("tools/list", json!({}), Instant::now() + START, stop)
+            .map_err(unsent)?;
+        self.remember(listed)?;
         Ok(server)
     }
 }
@@ -331,6 +392,64 @@ mod tests {
         // The next call starts the server again.
         assert!(relay.call("browser_click", json!({}), &|| false).is_ok());
         assert_eq!(fake.starts.load(Ordering::SeqCst), 2);
+    }
+
+    /// A file of its own under the temporary folder, removed first.
+    fn file(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("relay-{}-{name}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+    fn names(tools: &[Value]) -> Vec<&str> {
+        tools
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_kept_list_is_listed_without_starting_the_server() {
+        let path = file("kept");
+        std::fs::write(&path, r#"{"tools": [{"name": "navigate_page"}]}"#).unwrap();
+        let (relay, fake) = relay();
+        let relay = relay.saved_at(path.clone());
+        assert_eq!(names(&relay.listed().unwrap()), ["browser_navigate_page"]);
+        assert_eq!(
+            names(&relay.tools(&|| true).unwrap()),
+            ["browser_navigate_page"]
+        );
+        assert_eq!(fake.starts.load(Ordering::SeqCst), 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn each_start_lists_again_and_rewrites_a_list_that_changed() {
+        let path = file("changed");
+        std::fs::write(&path, r#"{"tools": [{"name": "old"}]}"#).unwrap();
+        let (relay, _) = relay();
+        let relay = relay.saved_at(path.clone());
+        assert!(relay.call("browser_click", json!({}), &|| false).is_ok());
+        assert_eq!(names(&relay.listed().unwrap()), ["browser_click"]);
+        // The next host run lists what this server listed, before anything starts.
+        let (again, fake) = self::relay();
+        let again = again.saved_at(path.clone());
+        assert_eq!(names(&again.listed().unwrap()), ["browser_click"]);
+        assert_eq!(fake.starts.load(Ordering::SeqCst), 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn without_a_kept_list_listing_starts_the_server_once_and_keeps_its_list() {
+        let path = file("none");
+        let (relay, fake) = relay();
+        let relay = relay.saved_at(path.clone());
+        assert!(relay.listed().is_none());
+        assert_eq!(names(&relay.tools(&|| false).unwrap()), ["browser_click"]);
+        assert_eq!(names(&relay.tools(&|| false).unwrap()), ["browser_click"]);
+        assert_eq!(fake.starts.load(Ordering::SeqCst), 1);
+        let kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(kept["tools"][0]["name"], "click");
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
