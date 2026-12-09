@@ -12,6 +12,9 @@ use windows_tools_core::relay::{Relay, Started};
 
 const NODE: &str = r"node\node.exe";
 const SERVER: &str = r"browser\package\build\src\bin\chrome-devtools-mcp.js";
+/// The server's tools as it listed them last: written by `--list-browser-tools`, which the
+/// installer runs, and again at each start of the server when they changed.
+const LIST: &str = r"browser\tools.json";
 /// No usage statistics or page addresses leave the computer, and no update check runs at each start.
 const FLAGS: [&str; 2] = ["--no-usage-statistics", "--no-performance-crux"];
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -19,14 +22,29 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 /// The relay, when the browser tools are installed.
 pub fn relay() -> Option<Relay> {
     let (node, server) = paths().ok()?;
-    (node.is_file() && server.is_file()).then(|| Relay::new("browser_", Box::new(start)))
+    let list = folder().ok()?.join(LIST);
+    (node.is_file() && server.is_file())
+        .then(|| Relay::new("browser_", Box::new(start)).saved_at(list))
+}
+
+/// Starts the server once, lists its tools into the file the host lists them from, and ends it.
+/// Run by the installer, so that the host lists them before any lease; the server opens no Chrome
+/// until a tool is called.
+pub fn list() -> Result<usize, Box<dyn std::error::Error>> {
+    let relay = relay().ok_or("The browser tools are not installed beside the host.")?;
+    let tools = relay.refresh(&|| false).map_err(|error| error.message)?;
+    Ok(tools.len())
+}
+
+fn folder() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    exe.parent()
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("No host folder."))
 }
 
 fn paths() -> io::Result<(PathBuf, PathBuf)> {
-    let exe = std::env::current_exe()?;
-    let dir = exe
-        .parent()
-        .ok_or_else(|| io::Error::other("No host folder."))?;
+    let dir = folder()?;
     Ok((dir.join(NODE), dir.join(SERVER)))
 }
 

@@ -33,6 +33,10 @@ fn main() -> Result<(), Failure> {
             1
         })),
         ["--install", address] => install(address),
+        ["--list-browser-tools"] => {
+            println!("{} browser tools listed.", browser::list()?);
+            Ok(())
+        }
         ["--serve", address] => {
             let state = tls::State::load()?;
             if state.token.len() < 32 {

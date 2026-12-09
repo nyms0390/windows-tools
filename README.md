@@ -65,7 +65,9 @@ rmdir /S /Q "%LOCALAPPDATA%\WindowsTools"
 
 Optional. Run `install-browser-tools.ps1` from the unzipped release as the same user: it puts pinned, hash-checked
 Node and [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) beside the host, without npm,
-from the archives in the zip, so nothing is downloaded. Install Google Chrome separately, then restart the host. The server starts at the first browser call and opens Chrome in a
+from the archives in the zip, so nothing is downloaded. It also saves the server's tool list beside the host, so the
+host lists the browser tools before any lease; install the host first. Install Google Chrome separately, then restart
+the host. The server starts at the first browser call and opens Chrome in a
 profile of its own, without the user's tabs or sign-ins. A call stopped by the lease or its 60-second deadline ends
 the server and that Chrome with it; the next call starts them again.
 
