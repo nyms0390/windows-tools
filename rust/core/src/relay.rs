@@ -74,6 +74,30 @@ impl Relay {
         self.listed()
             .ok_or_else(|| RpcError::unsent("protocol_error", "The tools list had no tools."))
     }
+    /// Lists the tools as `refresh` does and checks that the saved file now holds them: `remember`
+    /// leaves a file it cannot write as it was, which suits a host run but not one made to save it.
+    pub fn save(&self, stop: &dyn Fn() -> bool) -> Result<Vec<Value>, RpcError> {
+        let tools = self.refresh(stop)?;
+        let path = self
+            .saved
+            .as_ref()
+            .ok_or_else(|| RpcError::unsent("unavailable", "No file keeps the tools list."))?;
+        let saved = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let kept = self
+            .listed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if saved.is_none() || saved != kept {
+            return Err(RpcError::unsent(
+                "unavailable",
+                &format!("The tools list could not be saved in {}.", path.display()),
+            ));
+        }
+        Ok(tools)
+    }
     /// The tools, if listed already, by this server or one before it.
     pub fn listed(&self) -> Option<Vec<Value>> {
         let listed = self
@@ -450,6 +474,29 @@ mod tests {
         let kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(kept["tools"][0]["name"], "click");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn saving_the_list_fails_when_the_file_cannot_be_written() {
+        let path = file("saved");
+        let (relay, _) = relay();
+        let relay = relay.saved_at(path.clone());
+        assert_eq!(names(&relay.save(&|| false).unwrap()), ["browser_click"]);
+        let _ = std::fs::remove_file(&path);
+        // A folder that does not exist stands for one that cannot be written.
+        let unwritable = std::env::temp_dir()
+            .join(format!("relay-{}-missing", std::process::id()))
+            .join("tools.json");
+        let (relay, _) = self::relay();
+        let relay = relay.saved_at(unwritable);
+        let error = relay.save(&|| false).unwrap_err();
+        assert_eq!(
+            (error.code.as_str(), error.delivery.as_str()),
+            ("unavailable", "not_sent")
+        );
+        assert!(error.message.contains("could not be saved"));
+        let (relay, _) = self::relay();
+        assert!(relay.save(&|| false).is_err());
     }
 
     #[test]

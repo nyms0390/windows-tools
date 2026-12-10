@@ -32,7 +32,7 @@ pub fn relay() -> Option<Relay> {
 /// until a tool is called.
 pub fn list() -> Result<usize, Box<dyn std::error::Error>> {
     let relay = relay().ok_or("The browser tools are not installed beside the host.")?;
-    let tools = relay.refresh(&|| false).map_err(|error| error.message)?;
+    let tools = relay.save(&|| false).map_err(|error| error.message)?;
     Ok(tools.len())
 }
 
