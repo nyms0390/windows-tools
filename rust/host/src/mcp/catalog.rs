@@ -6,6 +6,8 @@ use std::sync::LazyLock;
 
 pub const DESCRIBE: &str = "windows_describe";
 pub const EXEC_RUN: &str = "windows_exec_run";
+pub const FILE_READ: &str = "windows_file_read";
+pub const FILE_WRITE: &str = "windows_file_write";
 
 /// In this order, which keeps `tools/list` deterministic.
 pub static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
@@ -31,6 +33,36 @@ pub static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
                 }
             }),
             &["command"],
+        ),
+        tool(
+            FILE_READ,
+            true,
+            "Read a piece of a file in the Windows session, as its user: the bytes from offset as base64, how many, and the file's whole size. A call reads up to length bytes and none past the end.",
+            json!({
+                "path": {"type": "string", "minLength": 1, "description": "The file's absolute path."},
+                "offset": {"type": "integer", "minimum": 0, "default": 0},
+                "length": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": windows_tools_core::files::MAX_PIECE,
+                    "default": windows_tools_core::files::MAX_PIECE
+                }
+            }),
+            &["path"],
+        ),
+        tool(
+            FILE_WRITE,
+            false,
+            "Write a piece of a file in the Windows session, as its user, and return the file's size afterwards. Without append the bytes become the file, replacing one that is there, and folders that are missing are made; with append they are added to the end of the file that is there. Nothing is replayed: after a lost reply, read the file's size before writing the piece again.",
+            json!({
+                "path": {"type": "string", "minLength": 1, "description": "The file's absolute path."},
+                "data": {
+                    "type": "string",
+                    "description": format!("The bytes as base64, at most {} of them.", windows_tools_core::files::MAX_PIECE)
+                },
+                "append": {"type": "boolean", "default": false}
+            }),
+            &["path", "data"],
         ),
     ]
 });

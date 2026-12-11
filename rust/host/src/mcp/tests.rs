@@ -34,12 +34,20 @@ fn only_the_token_is_let_in() {
     assert!(!a.authenticated(""));
 }
 #[test]
-fn the_tool_list_is_the_two_model_facing_tools() {
+fn the_tool_list_is_the_hosts_own_tools_in_order() {
     let names: Vec<_> = catalog::TOOLS
         .iter()
         .map(|tool| tool.name.to_string())
         .collect();
-    assert_eq!(names, ["windows_describe", "windows_exec_run"]);
+    assert_eq!(
+        names,
+        [
+            "windows_describe",
+            "windows_exec_run",
+            "windows_file_read",
+            "windows_file_write"
+        ]
+    );
     let schema = serde_json::to_value(&catalog::TOOLS[1].input_schema).unwrap();
     assert_eq!(schema["required"], serde_json::json!(["command"]));
 }
