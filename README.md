@@ -15,8 +15,8 @@ What it does:
 - **Installs once, without an administrator.** It starts with no window at each sign-in.
 - **Relays browser tools, when installed.** Chrome DevTools MCP's tools, named `browser_*`, under the same lease.
 
-It is one Rust executable that offers two MCP tools, `windows_describe` and `windows_exec_run`, and the browser tools
-when they are installed.
+It is one Rust executable that offers four MCP tools, `windows_describe`, `windows_exec_run`, `windows_file_read` and
+`windows_file_write`, and the browser tools when they are installed.
 
 ![Architecture](docs/architecture.svg)
 

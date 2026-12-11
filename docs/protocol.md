@@ -14,6 +14,8 @@ The host serves one Windows session over HTTPS. A controller reaches it on two r
 | `control.heartbeat` | none | Renews the lease |
 | `control.takeover` | none | Hands the session back to the human and stops what is running |
 | `exec.run` | `windows_exec_run` | Runs one PowerShell command to its end and returns how it ended and what it printed |
+| `file.read` | `windows_file_read` | Reads a piece of a file, as the session's user |
+| `file.write` | `windows_file_write` | Writes a piece of a file, as the session's user |
 | none | `browser_*` | Relayed to Chrome DevTools MCP, when installed (see below) |
 
 To add a tool: give `Toolset` a method for it, list it in `rust/host/src/mcp/catalog.rs` with its schema, and call
@@ -59,6 +61,24 @@ stderr in the order they arrived, the last 64 KiB), `outputTruncated`, and `erro
 with `exitCode` null, or null. The exit code is that of
 `powershell -Command` for the same text, except that a program's own code is kept: non-zero only when the last
 statement failed. One command runs at a time; a second waits for the first to end.
+
+## file.read and file.write
+
+The host reads and writes the file itself, as the session's user, so a copy needs no process for each piece. Both
+run like `exec.run`: one action at a time and only under the lease. A path is absolute. A piece is at most 524,288
+bytes (512 KiB), which as base64 stays under the 1 MiB a request may be.
+
+`file.read` takes `path`, `offset` (default 0) and `length` (1 to 524,288, the default) and returns `size`, the
+file's whole size, `offset`, `bytes`, how many were read, and `data`, those bytes as base64. Past the end it reads
+none. A caller reads on from `offset + bytes` until that reaches `size`.
+
+`file.write` takes `path`, `data` (base64) and `append` (default false) and returns `size`, the file's size
+afterwards, and `bytes`. Without `append` the bytes become the file: one that is there is replaced and folders that
+are missing are made. With `append` they are added to the end of the file that is there, and a file that is not
+there is an error. A file sent in pieces is one call without `append`, then one with it for each further piece.
+
+A call that could not be made comes back `invalid_arguments` or `file_error` with the system's reason, `not_sent`;
+a write that failed after it began comes back `file_error`, `unknown`, and the file's size tells how much arrived.
 
 ## Browser tools
 
