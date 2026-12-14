@@ -177,3 +177,99 @@ fn an_action_that_panicked_does_not_stop_the_next() {
     assert_eq!(run(&d, &d.target()).unwrap()["exitCode"], 0);
     assert_eq!(f.runs.load(Ordering::SeqCst), 1);
 }
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let folder = std::env::temp_dir().join(format!("windows-tools-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    folder
+}
+
+#[test]
+fn a_file_is_written_and_read_in_pieces_only_under_the_lease() {
+    let (d, _) = setup();
+    let path = scratch("pieces").join("made").join("report.bin");
+    let name = path.to_str().unwrap();
+    let left = AtomicBool::new(false);
+    let write = |data: &str, append: bool| {
+        d.write_file(
+            json!({"path": name, "data": data, "append": append}),
+            None,
+            &left,
+        )
+    };
+    assert_eq!(code(write("aGVsbG8=", false)), "human_control");
+    assert!(!path.exists());
+    assert!(d.control(Control::Resume, &d.target()).is_ok());
+
+    // Folders that are missing are made; a second piece is added to the end.
+    assert_eq!(write("aGVsbG8=", false).unwrap()["size"], 5);
+    assert_eq!(write("IHdvcmxk", true).unwrap()["size"], 11);
+    assert_eq!(std::fs::read(&path).unwrap(), b"hello world");
+
+    let read = |offset: u64, length: u64| {
+        d.read_file(
+            json!({"path": name, "offset": offset, "length": length}),
+            None,
+            &left,
+        )
+    };
+    let first = read(0, 5).unwrap();
+    assert_eq!(
+        first,
+        json!({"size": 11, "offset": 0, "bytes": 5, "data": "aGVsbG8="})
+    );
+    assert_eq!(read(5, 100).unwrap()["data"], "IHdvcmxk");
+    assert_eq!(read(11, 100).unwrap()["bytes"], 0);
+    // Without a length a call reads as much as one call may.
+    let whole = d.read_file(json!({"path": name}), None, &left).unwrap();
+    assert_eq!(whole["bytes"], 11);
+
+    // Writing anew replaces what was there.
+    assert_eq!(write("", false).unwrap()["size"], 0);
+    let _ = std::fs::remove_dir_all(scratch("pieces"));
+}
+
+#[test]
+fn a_file_call_that_cannot_be_made_says_why_and_writes_nothing() {
+    let (d, _) = setup();
+    assert!(d.control(Control::Resume, &d.target()).is_ok());
+    let folder = scratch("refused");
+    std::fs::create_dir_all(&folder).unwrap();
+    let left = AtomicBool::new(false);
+    let inside = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    let read = |args: Value| d.read_file(args, None, &left);
+    let write = |args: Value| d.write_file(args, None, &left);
+
+    assert_eq!(
+        code(read(json!({"path": "report.bin"}))),
+        "invalid_arguments"
+    );
+    assert_eq!(
+        code(read(json!({"path": inside("gone.bin")}))),
+        "file_error"
+    );
+    assert_eq!(
+        code(read(json!({"path": folder.to_str().unwrap()}))),
+        "file_error"
+    );
+    let long = files::MAX_PIECE + 1;
+    assert_eq!(
+        code(read(json!({"path": inside("gone.bin"), "length": long}))),
+        "invalid_arguments"
+    );
+    assert_eq!(
+        code(write(
+            json!({"path": inside("a.bin"), "data": "not base64!"})
+        )),
+        "invalid_arguments"
+    );
+    assert_eq!(
+        code(write(json!({"path": "a.bin", "data": ""}))),
+        "invalid_arguments"
+    );
+    // Adding to a file that is not there makes none.
+    let added = write(json!({"path": inside("a.bin"), "data": "aGVsbG8=", "append": true}));
+    assert_eq!(added.unwrap_err().delivery, "not_sent");
+    assert!(std::fs::read_dir(&folder).unwrap().next().is_none());
+    let _ = std::fs::remove_dir_all(&folder);
+}

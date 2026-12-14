@@ -7,6 +7,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+pub mod files;
 pub mod output;
 pub mod relay;
 
@@ -217,12 +218,14 @@ impl Control {
         })
     }
 }
-pub const CAPABILITIES: [&str; 5] = [
+pub const CAPABILITIES: [&str; 7] = [
     "describe",
     "control.resume",
     "control.heartbeat",
     "control.takeover",
     "exec.run",
+    "file.read",
+    "file.write",
 ];
 
 pub struct Toolset {
@@ -318,6 +321,16 @@ impl Toolset {
     /// Runs a command through `gated`.
     pub fn run(&self, args: Value, target: Option<Target>, left: &AtomicBool) -> RpcResult {
         self.gated(target, left, |stop| self.execution.run(args, stop))
+    }
+
+    /// Reads a piece of a file through `gated`.
+    pub fn read_file(&self, args: Value, target: Option<Target>, left: &AtomicBool) -> RpcResult {
+        self.gated(target, left, |_| files::read(args))
+    }
+
+    /// Writes a piece of a file through `gated`.
+    pub fn write_file(&self, args: Value, target: Option<Target>, left: &AtomicBool) -> RpcResult {
+        self.gated(target, left, |_| files::write(args))
     }
 
     /// One action at a time, and only under the lease: for `target`, or for the one current

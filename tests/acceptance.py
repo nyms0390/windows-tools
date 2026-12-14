@@ -7,6 +7,7 @@ The host must be idle and human-owned. Assertions need Python without -O. Nothin
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import threading
 import time
@@ -60,6 +61,31 @@ def check_run(client: Client) -> list[str]:
     return passed
 
 
+def check_files(client: Client) -> list[str]:
+    """file.read and file.write: a file moved in pieces. `client` holds the lease."""
+    home = client.run('$env:USERPROFILE')['output'].strip()
+    path = f'{home}\\windows-tools-acceptance\\長頸鹿.bin'
+    data = bytes(range(256)) * 4096  # 1 MiB: two pieces each way
+    piece = 512 * 1024
+    began = time.monotonic()
+    for start in range(0, len(data), piece):
+        written = client.call('windows_file_write', {
+            'path': path, 'data': base64.b64encode(data[start:start + piece]).decode(), 'append': start > 0})
+    assert written['size'] == len(data), written
+    back = b''
+    while True:
+        read = client.call('windows_file_read', {'path': path, 'offset': len(back)})
+        back += base64.b64decode(read['data'])
+        if len(back) >= read['size']:
+            break
+    seconds = time.monotonic() - began
+    assert back == data
+    expect_error(lambda: client.call('windows_file_read', {'path': 'relative.bin'}), 'invalid_arguments')
+    expect_error(lambda: client.call('windows_file_read', {'path': path + '.gone'}), 'file_error')
+    client.run(f"Remove-Item -Recurse -LiteralPath '{home}\\windows-tools-acceptance'")
+    return [f'A file of {len(data)} bytes is written and read back in pieces, folders made ({seconds:.1f} s)']
+
+
 def check_lease(make) -> list[str]:
     """Who may run a command, and what ends one. `make()` gives a fresh client."""
     passed = []
@@ -67,8 +93,9 @@ def check_lease(make) -> list[str]:
     stranger = make()
     stranger.token = '0' * 64
     assert stranger.post('/mcp', {'jsonrpc': '2.0', 'id': 'x', 'method': 'tools/list', 'params': {}})[0] == 401
-    assert sorted(tool['name'] for tool in client.tools()) == ['windows_describe', 'windows_exec_run']
-    passed.append('A wrong token is refused, and the tool list is the two model-facing tools')
+    assert sorted(tool['name'] for tool in client.tools()) == [
+        'windows_describe', 'windows_exec_run', 'windows_file_read', 'windows_file_write']
+    passed.append('A wrong token is refused, and the tool list is the host\'s own tools')
 
     assert client.describe()['controlOwner'] == 'human'
     expect_error(lambda: client.run("'no lease'"), 'human_control')
@@ -144,6 +171,7 @@ def main(argv=None):
     client = make()
     with Lease(client) as held:
         passed += check_run(held)
+        passed += check_files(held)
     print(json.dumps(passed, ensure_ascii=False, indent=1))
 
 

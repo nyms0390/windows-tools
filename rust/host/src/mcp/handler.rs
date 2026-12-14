@@ -86,6 +86,18 @@ impl ServerHandler for Handler {
                 })
                 .await
             }
+            catalog::FILE_READ => {
+                cancellable(ctx.ct.cancelled(), move |left| {
+                    tools.read_file(args, selected, left)
+                })
+                .await
+            }
+            catalog::FILE_WRITE => {
+                cancellable(ctx.ct.cancelled(), move |left| {
+                    tools.write_file(args, selected, left)
+                })
+                .await
+            }
             _ => match self.adapter.browser.clone() {
                 Some(relay) if relay.owns(&name) => {
                     cancellable(ctx.ct.cancelled(), move |left| {
