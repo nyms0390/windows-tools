@@ -9,7 +9,8 @@ What it does:
 - **Runs a command.** One PowerShell command as the signed-in user. It waits for the command to end and returns its
   exit code and the end of what it printed. Each command has a deadline, and one runs at a time.
 - **Stops when control changes hands.** Commands run only while the controller holds a lease a few seconds long. When
-  the controller goes quiet, hands the desktop back, or the session locks, the running command is stopped.
+  the controller goes quiet or hands the desktop back, the running command is stopped. The lease says only who
+  controls the session: a locked or disconnected session is still the controller's until it hands it back.
 - **Lets in one key.** One HTTPS address with one token and a pinned certificate, printed by the installer as a
   single line.
 - **Installs once, without an administrator.** It starts with no window at each sign-in.

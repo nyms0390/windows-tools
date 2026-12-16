@@ -11,7 +11,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use windows_tools_core::{Lease, Revocation, Target, Toolset};
+use windows_tools_core::{Lease, Target, Toolset};
 
 const USAGE: &str =
     "Use --install <IPv4>: once, as the session's user; the host then starts at each sign-in.";
@@ -95,18 +95,6 @@ async fn serve(state: tls::State, address: &str) -> Result<(), Failure> {
         Box::new(jobs::Jobs::default()),
         Box::new(windows::WindowsSession),
     ));
-    // A lease ends when its heartbeats stop, or when the session is locked or disconnected.
-    let watched = tools.clone();
-    tokio::spawn(async move {
-        // The lease ends by its own clock; only the session's state needs watching.
-        let mut tick = tokio::time::interval(Duration::from_millis(240));
-        loop {
-            tick.tick().await;
-            if !windows::interactive() {
-                watched.lease.revoke(Revocation::DesktopUnavailable);
-            }
-        }
-    });
     let origin = format!("https://{address}:{}", tls::PORT);
     let adapter = mcp::Adapter::new(tools, origin, browser::relay(), &state.token);
     tls::serve(mcp::router(adapter), address.parse()?, state.identity).await

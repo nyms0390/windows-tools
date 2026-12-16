@@ -81,8 +81,6 @@ pub enum Revocation {
     Expired,
     /// The holder handed control back.
     Takeover,
-    /// The Windows session stopped being connected and unlocked.
-    DesktopUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -294,20 +292,7 @@ impl Toolset {
             // Resuming a lease that is already held keeps it as it is, so two connectors of one
             // controller share it rather than taking it from each other.
             Control::Resume if self.lease.owns(epoch) => true,
-            Control::Resume => {
-                let interactive = self
-                    .session
-                    .describe(target, true)
-                    .get("interactiveDesktop")
-                    .and_then(Value::as_bool);
-                if interactive == Some(false) {
-                    return Err(RpcError::unsent(
-                        "desktop_unavailable",
-                        "Reconnect and unlock the Windows session before resuming.",
-                    ));
-                }
-                self.lease.resume(epoch)
-            }
+            Control::Resume => self.lease.resume(epoch),
         };
         if !done {
             return Err(RpcError::unsent(

@@ -28,9 +28,12 @@ names a target, and one naming another instance or epoch is refused with `stale_
 
 A host starts with the human owning the session. `control.resume` gives the controller a lease that lasts
 5 seconds unless `control.heartbeat` renews it. The lease ends, and whatever is running is
-stopped, when heartbeats stop, on `control.takeover`, or when the session is locked or disconnected; each of these
-starts a new epoch, and `describe` reports why in `lastRevocation`. Nothing resumes by itself: the controller
-describes the session again and resumes.
+stopped, when heartbeats stop or on `control.takeover`; each starts a new epoch, and `describe` reports why in
+`lastRevocation`. Nothing resumes by itself: the controller describes the session again and resumes.
+
+The lease says only who controls the session, the controller or the human. Whether the session is locked or
+disconnected changes neither: none of the host's tools needs the screen, and a lock is not someone taking the
+session back. `describe` says it in `interactiveDesktop`, for a controller that also drives the screen.
 
 ## Calls
 

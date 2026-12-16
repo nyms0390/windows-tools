@@ -113,18 +113,18 @@ fn a_lease_ends_without_heartbeats_and_what_runs_is_told_to_stop() {
     assert_eq!(code(run(&d, &held)), "stale_session");
     // Nothing to revoke: a human already has it.
     let human = d.target();
-    d.lease.revoke(Revocation::DesktopUnavailable);
+    d.lease.revoke(Revocation::Takeover);
     assert_eq!(d.target(), human);
 }
 #[test]
-fn a_locked_session_cannot_be_resumed() {
+fn a_locked_or_disconnected_session_is_resumed_and_says_so() {
     let (d, f) = setup();
     f.interactive.store(false, Ordering::SeqCst);
-    assert_eq!(
-        code(d.control(Control::Resume, &d.target())),
-        "desktop_unavailable"
-    );
-    assert!(d.lease.human());
+    let resumed = d.control(Control::Resume, &d.target()).unwrap();
+    // Who controls the session is the lease's business; whether its desktop shows is a fact for the controller.
+    assert_eq!(resumed["controlOwner"], "agent");
+    assert_eq!(resumed["interactiveDesktop"], false);
+    assert_eq!(run(&d, &d.target()).unwrap()["exitCode"], 0);
 }
 /// Holds the first command until told, so a second one queues behind it.
 struct Held(Mutex<mpsc::Receiver<()>>, AtomicUsize);

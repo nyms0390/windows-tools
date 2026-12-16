@@ -165,8 +165,6 @@ def main(argv=None):
     description = make().describe()
     if description.get('controlOwner') != 'human' or description.get('desktopBusy') is not False:
         parser.error('The host must be idle and human-owned before testing.')
-    if description.get('interactiveDesktop') is not True:
-        parser.error('The Windows session is locked or disconnected.')
     passed = check_lease(make)
     client = make()
     with Lease(client) as held:
