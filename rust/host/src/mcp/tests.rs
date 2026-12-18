@@ -91,7 +91,7 @@ fn status(head: &str, body: &str) -> u16 {
         .unwrap_or(0)
 }
 
-const CONTROL: &str = r#"{"version":1,"id":"a","method":"control.heartbeat","target":{"host_instance":"instance","control_epoch":0},"args":{}}"#;
+const CONTROL: &str = r#"{"version":1,"id":"a","method":"control.heartbeat","target":{"hostInstance":"instance","controlEpoch":0},"args":{}}"#;
 const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}"#;
 
 #[test]
