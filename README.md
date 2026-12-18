@@ -49,6 +49,9 @@ zip, or build and run `windows-tools-host.exe --install <IPv4>` yourself (see Bu
 
 - **Update:** unzip the new release and run its installer. The token and certificate are kept, so the line stays
   the same.
+- **Through a forwarded port:** when the controller reaches this computer at another address than the installed one
+  (a published port of a virtual machine, a NAT), give it the line with that address and port in place of
+  `<IPv4>:8767`. The token and the certificate's SHA-256 stay as printed.
 - **New address:** run the installer again with the new IPv4. Only the address in the line changes.
 - **New token:** delete `%LOCALAPPDATA%\WindowsTools\state` and run the installer again. The line changes, and the
   controller needs the new one.

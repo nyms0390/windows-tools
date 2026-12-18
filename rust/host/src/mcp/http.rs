@@ -19,11 +19,6 @@ pub fn router(adapter: Arc<Adapter>) -> Router {
     let handler = Handler {
         adapter: adapter.clone(),
     };
-    let host = adapter
-        .origin
-        .strip_prefix("https://")
-        .unwrap_or("")
-        .to_owned();
     let service = StreamableHttpService::new(
         move || Ok(handler.clone()),
         LocalSessionManager::default().into(),
@@ -31,7 +26,9 @@ pub fn router(adapter: Arc<Adapter>) -> Router {
             .with_legacy_session_mode(false)
             .with_json_response(true)
             .with_max_request_body_bytes(1024 * 1024)
-            .with_allowed_hosts(vec![host])
+            // Any Host: a controller may reach this address through a forwarded port, and names that one.
+            // The token lets a caller in, and a page that rebinds a name to this address has none.
+            .disable_allowed_hosts()
             .with_allowed_origins(vec![adapter.origin.clone()]),
     );
     Router::new()
@@ -99,13 +96,8 @@ struct Request {
 /// Lease lifecycle for the connector, outside the model's tool list.
 async fn control(
     State(adapter): State<Arc<Adapter>>,
-    headers: HeaderMap,
     Json(request): Json<Request>,
-) -> Result<Json<Response>, StatusCode> {
-    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
-    if host != adapter.origin.strip_prefix("https://") {
-        return Err(StatusCode::BAD_REQUEST);
-    }
+) -> Json<Response> {
     let valid = request.version == 1
         && !request.id.trim().is_empty()
         && request.id.len() <= 128
@@ -126,5 +118,5 @@ async fn control(
             "Connector control requires version 1, a request ID, a selected target, empty args and a lifecycle method.",
         )),
     };
-    Ok(Json(Response::new(request.id, result)))
+    Json(Response::new(request.id, result))
 }
