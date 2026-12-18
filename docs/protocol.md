@@ -100,8 +100,8 @@ and the next call starts them again.
 
 One token of at least 32 characters, made by `--install` and sent as `Authorization: Bearer`. A request without it
 gets 401 with an RFC 6750 challenge. The host serves 64 connections at once, at most 16 from one address; a
-connection past either limit is closed at once. A browser Origin other than the host's own is refused, and so is a request that
-names another host than the address given to `--install`. A command has all of the user's access, so the token is the
+connection past either limit is closed at once. A browser Origin other than the host's own is refused. A request may
+name another host than the address given to `--install`, as one through a forwarded port does: the token lets it in. A command has all of the user's access, so the token is the
 key to the machine.
 
 `--install <IPv4>` makes the token and a certificate for that address that signs itself, once, in

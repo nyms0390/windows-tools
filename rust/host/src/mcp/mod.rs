@@ -2,7 +2,7 @@
 //!
 //! - `catalog`: the model-facing tools.
 //! - `handler`: MCP `tools/list` and `tools/call`, including transport cancellation.
-//! - `http`: routes, Origin/Host checks, the bearer challenge and connector control.
+//! - `http`: routes, the Origin check, the bearer challenge and connector control.
 //! - `Adapter` (here): who may call.
 mod catalog;
 mod handler;

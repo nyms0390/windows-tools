@@ -82,7 +82,7 @@ fn only_host() -> Result<windows::Handle, Failure> {
     }
 }
 
-/// Serves on `address`; requests must name it, as the controller's line does.
+/// Serves on `address` alone; a request may name another, as one through a forwarded port does.
 #[tokio::main]
 async fn serve(state: tls::State, address: &str) -> Result<(), Failure> {
     let base = Target {
