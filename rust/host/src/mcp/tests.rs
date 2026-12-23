@@ -1,5 +1,5 @@
 use super::*;
-use windows_tools_core::{Execution, Lease, RpcResult, Session, Target};
+use windows_tools_core::{Execution, Lease, RpcResult, Screen, Session, Target};
 
 const TOKEN: &str = "a-token-of-at-least-thirty-two-characters";
 
@@ -14,6 +14,14 @@ impl Session for Native {
         serde_json::json!({"target": target})
     }
 }
+impl Screen for Native {
+    fn windows(&self) -> RpcResult {
+        Ok(serde_json::json!({}))
+    }
+    fn elements(&self, _: &dyn Fn() -> bool) -> RpcResult {
+        Ok(serde_json::json!({}))
+    }
+}
 
 #[test]
 fn only_the_token_is_let_in() {
@@ -25,6 +33,7 @@ fn only_the_token_is_let_in() {
     let tools = Arc::new(Toolset::new(
         base,
         lease,
+        Box::new(Native),
         Box::new(Native),
         Box::new(Native),
     ));
@@ -45,7 +54,9 @@ fn the_tool_list_is_the_hosts_own_tools_in_order() {
             "windows_describe",
             "windows_exec_run",
             "windows_file_read",
-            "windows_file_write"
+            "windows_file_write",
+            "windows_screen_windows",
+            "windows_screen_elements"
         ]
     );
     let schema = serde_json::to_value(&catalog::TOOLS[1].input_schema).unwrap();
@@ -63,6 +74,7 @@ fn status(head: &str, body: &str) -> u16 {
     let tools = Arc::new(Toolset::new(
         base,
         lease,
+        Box::new(Native),
         Box::new(Native),
         Box::new(Native),
     ));

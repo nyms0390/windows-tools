@@ -98,6 +98,18 @@ impl ServerHandler for Handler {
                 })
                 .await
             }
+            catalog::SCREEN_WINDOWS => {
+                cancellable(ctx.ct.cancelled(), move |left| {
+                    tools.read_windows(selected, left)
+                })
+                .await
+            }
+            catalog::SCREEN_ELEMENTS => {
+                cancellable(ctx.ct.cancelled(), move |left| {
+                    tools.read_elements(selected, left)
+                })
+                .await
+            }
             _ => match self.adapter.browser.clone() {
                 Some(relay) if relay.owns(&name) => {
                     cancellable(ctx.ct.cancelled(), move |left| {
