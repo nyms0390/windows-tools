@@ -8,6 +8,8 @@ pub const DESCRIBE: &str = "windows_describe";
 pub const EXEC_RUN: &str = "windows_exec_run";
 pub const FILE_READ: &str = "windows_file_read";
 pub const FILE_WRITE: &str = "windows_file_write";
+pub const SCREEN_WINDOWS: &str = "windows_screen_windows";
+pub const SCREEN_ELEMENTS: &str = "windows_screen_elements";
 
 /// In this order, which keeps `tools/list` deterministic.
 pub static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
@@ -63,6 +65,20 @@ pub static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
                 "append": {"type": "boolean", "default": false}
             }),
             &["path", "data"],
+        ),
+        tool(
+            SCREEN_WINDOWS,
+            true,
+            "List the windows on the Windows session's screen, front to back, each with its id, process and place in screen pixels, and say which is in front, what has the keyboard and whose menu is open. Some of the shell's own, such as the Start menu, are only told of as the one in front.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            SCREEN_ELEMENTS,
+            true,
+            "Read the elements of the window in front, or of the top program's window when that one is too small to see, and of its own menus and dialogs above it, as the program tells assistive tools of them: each one's role, name, text, place in screen pixels and states, outermost first. A password's text is left out. cut says why not all were read: count, size, time, unanswered or stopped.",
+            json!({}),
+            &[],
         ),
     ]
 });

@@ -3,6 +3,7 @@ compile_error!("Build and run the host on Windows.");
 mod browser;
 mod jobs;
 mod mcp;
+mod screen;
 mod tls;
 mod windows;
 
@@ -94,6 +95,7 @@ async fn serve(state: tls::State, address: &str) -> Result<(), Failure> {
         Lease::new(LEASE),
         Box::new(jobs::Jobs::default()),
         Box::new(windows::WindowsSession),
+        Box::new(screen::WindowsScreen::default()),
     ));
     let origin = format!("https://{address}:{}", tls::PORT);
     let adapter = mcp::Adapter::new(tools, origin, browser::relay(), &state.token);
