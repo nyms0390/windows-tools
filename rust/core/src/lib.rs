@@ -199,6 +199,14 @@ pub trait Session: Send + Sync {
     fn describe(&self, target: &Target, human: bool) -> Value;
 }
 
+/// What the session's screen holds, as its system tells it. Reading changes nothing.
+pub trait Screen: Send + Sync {
+    /// The windows, front to back, and which of them has the keyboard.
+    fn windows(&self) -> RpcResult;
+    /// The elements of the front window, read until `stop` says to stop.
+    fn elements(&self, stop: &dyn Fn() -> bool) -> RpcResult;
+}
+
 /// The lease calls a connector makes; a model never sees them.
 #[derive(Clone, Copy)]
 pub enum Control {
@@ -216,7 +224,7 @@ impl Control {
         })
     }
 }
-pub const CAPABILITIES: [&str; 7] = [
+pub const CAPABILITIES: [&str; 9] = [
     "describe",
     "control.resume",
     "control.heartbeat",
@@ -224,6 +232,8 @@ pub const CAPABILITIES: [&str; 7] = [
     "exec.run",
     "file.read",
     "file.write",
+    "screen.windows",
+    "screen.elements",
 ];
 
 pub struct Toolset {
@@ -231,6 +241,7 @@ pub struct Toolset {
     pub lease: Lease,
     execution: Box<dyn Execution>,
     session: Box<dyn Session>,
+    screen: Box<dyn Screen>,
     /// One action at a time.
     operations: Mutex<()>,
 }
@@ -240,12 +251,14 @@ impl Toolset {
         lease: Lease,
         execution: Box<dyn Execution>,
         session: Box<dyn Session>,
+        screen: Box<dyn Screen>,
     ) -> Self {
         Self {
             base,
             lease,
             execution,
             session,
+            screen,
             operations: Mutex::new(()),
         }
     }
@@ -316,6 +329,16 @@ impl Toolset {
     /// Writes a piece of a file through `gated`.
     pub fn write_file(&self, args: Value, target: Option<Target>, left: &AtomicBool) -> RpcResult {
         self.gated(target, left, |_| files::write(args))
+    }
+
+    /// Lists the screen's windows through `gated`.
+    pub fn read_windows(&self, target: Option<Target>, left: &AtomicBool) -> RpcResult {
+        self.gated(target, left, |_| self.screen.windows())
+    }
+
+    /// Reads the front window's elements through `gated`.
+    pub fn read_elements(&self, target: Option<Target>, left: &AtomicBool) -> RpcResult {
+        self.gated(target, left, |stop| self.screen.elements(stop))
     }
 
     /// One action at a time, and only under the lease: for `target`, or for the one current

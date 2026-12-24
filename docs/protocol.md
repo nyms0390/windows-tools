@@ -16,6 +16,8 @@ The host serves one Windows session over HTTPS. A controller reaches it on two r
 | `exec.run` | `windows_exec_run` | Runs one PowerShell command to its end and returns how it ended and what it printed |
 | `file.read` | `windows_file_read` | Reads a piece of a file, as the session's user |
 | `file.write` | `windows_file_write` | Writes a piece of a file, as the session's user |
+| `screen.windows` | `windows_screen_windows` | Lists the windows on the screen, and says which has the keyboard |
+| `screen.elements` | `windows_screen_elements` | Reads the elements of the window in front |
 | none | `browser_*` | Relayed to Chrome DevTools MCP, when installed (see below) |
 
 To add a tool: give `Toolset` a method for it, list it in `rust/host/src/mcp/catalog.rs` with its schema, and call
@@ -32,8 +34,7 @@ stopped, when heartbeats stop or on `control.takeover`; each starts a new epoch,
 `lastRevocation`. Nothing resumes by itself: the controller describes the session again and resumes.
 
 The lease says only who controls the session, the controller or the human. Whether the session is locked or
-disconnected changes neither: none of the host's tools needs the screen, and a lock is not someone taking the
-session back. `describe` says it in `interactiveDesktop`, for a controller that also drives the screen.
+disconnected changes neither: a lock is not someone taking the session back. `describe` says it in `interactiveDesktop`, for a controller that also drives the screen.
 
 ## Calls
 
@@ -82,6 +83,31 @@ there is an error. A file sent in pieces is one call without `append`, then one 
 
 A call that could not be made comes back `invalid_arguments` or `file_error` with the system's reason, `not_sent`;
 a write that failed after it began comes back `file_error`, `unknown`, and the file's size tells how much arrived.
+
+## screen.windows and screen.elements
+
+Both read what Windows itself says of the session's screen and change nothing. They run like `exec.run`: one action at
+a time and only under the lease. Places are in the screen's own pixels, as in a screenshot, on the primary display's
+origin. `screen` is that display's `width` and `height`. Neither takes arguments. Windows that cannot be asked comes
+back `screen_error`, `not_sent`.
+
+`screen.windows` returns `windows`, front to back, each with its `id`, `process`, `left`, `top`, `right` and `bottom`.
+Hidden and minimized windows are left out, and so are those that let clicks through. `front` is the id of the window
+in front, `focus` of what has the keyboard, which is often a control inside it, and `menu` of the window whose menu is
+open; each is null when there is none. A few of the shell's own windows, such as the Start menu, may be `front`
+without being listed. Titles are left out.
+
+`screen.elements` returns `elements`, those of the window in front as its program tells assistive tools of them (UI
+Automation), after those of the windows above it that its own thread made, such as an open menu; each window is told of
+once. An element comes before what is inside it, and `depth` says how far inside its window it is. Each has a `role`, `name`, `value` (null when it holds
+none), place and `states`: any of `focused`, `disabled`, `offscreen`, `password`, `checked`, `unchecked`, `mixed`,
+`selected`, `expanded` and `collapsed`. The value of a password box is always null. A name or value ends at 200,000
+characters; Windows can give less of a very long name, or none. `cut` is null when all were read, else why not: `count`
+(5,000 elements), `size` (1,000,000 characters of names and values), `time` (10 seconds), `unanswered` (a part whose program did not answer a question within 2 seconds
+is left out) or `stopped`. When the window in front has a side of under 8 pixels, as
+background programs keep one that nobody sees, and nothing larger of its own above it, the top window that is larger and
+no tool window (as the taskbar is) is read in its place, if there is one. With no window in front, or while a program read before still holds up a question, it comes
+back `screen_error`. A program tells as much of itself as it was made to: some tell only of their window.
 
 ## Browser tools
 
