@@ -86,6 +86,17 @@ def check_files(client: Client) -> list[str]:
     return [f'A file of {len(data)} bytes is written and read back in pieces, folders made ({seconds:.1f} s)']
 
 
+def check_screen(client: Client) -> list[str]:
+    """screen.windows and screen.elements: what the session's own system says of its screen."""
+    seen = client.call('windows_screen_windows', {})
+    assert seen['screen']['width'] > 0 and seen['screen']['height'] > 0, seen
+    assert all(window['right'] > window['left'] and window['process'] for window in seen['windows']), seen
+    read = client.call('windows_screen_elements', {})
+    assert read['screen'] == seen['screen'] and read['cut'] is None, read
+    return [f"The screen's {len(seen['windows'])} windows and the front one's "
+            f"{len(read['elements'])} elements are read"]
+
+
 def check_lease(make) -> list[str]:
     """Who may run a command, and what ends one. `make()` gives a fresh client."""
     passed = []
@@ -94,7 +105,8 @@ def check_lease(make) -> list[str]:
     stranger.token = '0' * 64
     assert stranger.post('/mcp', {'jsonrpc': '2.0', 'id': 'x', 'method': 'tools/list', 'params': {}})[0] == 401
     assert sorted(tool['name'] for tool in client.tools()) == [
-        'windows_describe', 'windows_exec_run', 'windows_file_read', 'windows_file_write']
+        'windows_describe', 'windows_exec_run', 'windows_file_read', 'windows_file_write',
+        'windows_screen_elements', 'windows_screen_windows']
     passed.append('A wrong token is refused, and the tool list is the host\'s own tools')
 
     assert client.describe()['controlOwner'] == 'human'
@@ -170,6 +182,7 @@ def main(argv=None):
     with Lease(client) as held:
         passed += check_run(held)
         passed += check_files(held)
+        passed += check_screen(held)
     print(json.dumps(passed, ensure_ascii=False, indent=1))
 
 

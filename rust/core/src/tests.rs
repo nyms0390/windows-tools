@@ -23,6 +23,15 @@ impl Session for Arc<Fake> {
                "interactiveDesktop": self.interactive.load(Ordering::SeqCst)})
     }
 }
+impl Screen for Arc<Fake> {
+    fn windows(&self) -> RpcResult {
+        Ok(json!({"windows": []}))
+    }
+    fn elements(&self, stop: &dyn Fn() -> bool) -> RpcResult {
+        self.stopped.store(stop(), Ordering::SeqCst);
+        Ok(json!({"elements": []}))
+    }
+}
 
 fn setup() -> (Toolset, Arc<Fake>) {
     let fake = Arc::new(Fake::default());
@@ -32,7 +41,13 @@ fn setup() -> (Toolset, Arc<Fake>) {
         control_epoch: 0,
     };
     let lease = Lease::new(Duration::from_secs(5));
-    let tools = Toolset::new(base, lease, Box::new(fake.clone()), Box::new(fake.clone()));
+    let tools = Toolset::new(
+        base,
+        lease,
+        Box::new(fake.clone()),
+        Box::new(fake.clone()),
+        Box::new(fake.clone()),
+    );
     (tools, fake)
 }
 fn run(d: &Toolset, target: &Target) -> RpcResult {
@@ -57,6 +72,34 @@ fn a_host_starts_with_a_human_and_runs_nothing_until_resumed() {
     // A call that names no target is made for the current one.
     assert!(d.run(json!({}), None, &AtomicBool::new(false)).is_ok());
     assert_eq!(f.runs.load(Ordering::SeqCst), 2);
+}
+#[test]
+fn the_screen_is_read_only_under_the_lease() {
+    let (d, _) = setup();
+    let here = AtomicBool::new(false);
+    let human = d.target();
+    assert_eq!(
+        code(d.read_windows(Some(human.clone()), &here)),
+        "human_control"
+    );
+    assert_eq!(
+        code(d.read_elements(Some(human.clone()), &here)),
+        "human_control"
+    );
+    d.control(Control::Resume, &human).unwrap();
+    assert_eq!(
+        d.read_windows(Some(d.target()), &here).unwrap()["windows"],
+        json!([])
+    );
+    assert_eq!(
+        d.read_elements(Some(d.target()), &here).unwrap()["elements"],
+        json!([])
+    );
+    assert_eq!(
+        code(d.read_windows(Some(human.clone()), &here)),
+        "stale_session"
+    );
+    assert_eq!(code(d.read_elements(Some(human), &here)), "stale_session");
 }
 #[test]
 fn a_caller_that_left_is_refused_before_delivery_and_stopped_after() {
@@ -145,6 +188,7 @@ fn a_queued_call_without_a_target_runs_only_in_the_epoch_it_arrived_in() {
         old.target(),
         Lease::new(Duration::from_secs(5)),
         Box::new(held.clone()),
+        Box::new(fake.clone()),
         Box::new(fake),
     );
     d.control(Control::Resume, &d.target()).unwrap();
