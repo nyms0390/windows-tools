@@ -2,8 +2,9 @@
 //! transport and no Windows.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::path::Path;
 use std::sync::{
-    Mutex, MutexGuard, PoisonError, TryLockError,
+    Arc, Mutex, MutexGuard, PoisonError, TryLockError,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -194,6 +195,8 @@ pub trait Execution: Send + Sync {
     /// Runs one command to its end, its deadline, or until `stop` says to stop it, and returns
     /// what it printed.
     fn run(&self, args: Value, stop: &dyn Fn() -> bool) -> RpcResult;
+    /// Says what a command would run, from the shell's own parser. None of the command is run.
+    fn parse(&self, args: Value, stop: &dyn Fn() -> bool) -> RpcResult;
 }
 pub trait Session: Send + Sync {
     fn describe(&self, target: &Target, human: bool) -> Value;
@@ -205,6 +208,17 @@ pub trait Screen: Send + Sync {
     fn windows(&self) -> RpcResult;
     /// The elements of the front window, read until `stop` says to stop.
     fn elements(&self, stop: &dyn Fn() -> bool) -> RpcResult;
+    /// The one element at a point of the screen, or the one that has the keyboard.
+    fn at(&self, args: Value, stop: &dyn Fn() -> bool) -> RpcResult;
+    /// What is selected in the front window.
+    fn selection(&self, stop: &dyn Fn() -> bool) -> RpcResult;
+}
+
+/// What the session's system says of its disks.
+pub trait Disks: Send + Sync {
+    /// Whether the times of what is in the folder tell its age: it is on a disk of this computer
+    /// whose file system keeps a creation time that copying and saving leave alone.
+    fn keeps_times(&self, folder: &Path) -> bool;
 }
 
 /// The lease calls a connector makes; a model never sees them.
@@ -224,16 +238,20 @@ impl Control {
         })
     }
 }
-pub const CAPABILITIES: [&str; 9] = [
+pub const CAPABILITIES: [&str; 13] = [
     "describe",
     "control.resume",
     "control.heartbeat",
     "control.takeover",
     "exec.run",
+    "exec.parse",
     "file.read",
     "file.write",
+    "file.list",
     "screen.windows",
     "screen.elements",
+    "screen.at",
+    "screen.selection",
 ];
 
 pub struct Toolset {
@@ -242,6 +260,7 @@ pub struct Toolset {
     execution: Box<dyn Execution>,
     session: Box<dyn Session>,
     screen: Box<dyn Screen>,
+    disks: Arc<dyn Disks>,
     /// One action at a time.
     operations: Mutex<()>,
 }
@@ -252,6 +271,7 @@ impl Toolset {
         execution: Box<dyn Execution>,
         session: Box<dyn Session>,
         screen: Box<dyn Screen>,
+        disks: Arc<dyn Disks>,
     ) -> Self {
         Self {
             base,
@@ -259,6 +279,7 @@ impl Toolset {
             execution,
             session,
             screen,
+            disks,
             operations: Mutex::new(()),
         }
     }
@@ -321,6 +342,11 @@ impl Toolset {
         self.gated(target, left, |stop| self.execution.run(args, stop))
     }
 
+    /// Says what a command would run through `gated`.
+    pub fn parse(&self, args: Value, target: Option<Target>, left: &AtomicBool) -> RpcResult {
+        self.gated(target, left, |stop| self.execution.parse(args, stop))
+    }
+
     /// Reads a piece of a file through `gated`.
     pub fn read_file(&self, args: Value, target: Option<Target>, left: &AtomicBool) -> RpcResult {
         self.gated(target, left, |_| files::read(args))
@@ -331,6 +357,13 @@ impl Toolset {
         self.gated(target, left, |_| files::write(args))
     }
 
+    /// Lists the files a set of paths names through `gated`.
+    pub fn list_files(&self, args: Value, target: Option<Target>, left: &AtomicBool) -> RpcResult {
+        self.gated(target, left, |stop| {
+            files::list(args, self.disks.clone(), stop)
+        })
+    }
+
     /// Lists the screen's windows through `gated`.
     pub fn read_windows(&self, target: Option<Target>, left: &AtomicBool) -> RpcResult {
         self.gated(target, left, |_| self.screen.windows())
@@ -339,6 +372,16 @@ impl Toolset {
     /// Reads the front window's elements through `gated`.
     pub fn read_elements(&self, target: Option<Target>, left: &AtomicBool) -> RpcResult {
         self.gated(target, left, |stop| self.screen.elements(stop))
+    }
+
+    /// Reads the element at a point, or the one with the keyboard, through `gated`.
+    pub fn read_at(&self, args: Value, target: Option<Target>, left: &AtomicBool) -> RpcResult {
+        self.gated(target, left, |stop| self.screen.at(args, stop))
+    }
+
+    /// Reads the front window's selection through `gated`.
+    pub fn read_selection(&self, target: Option<Target>, left: &AtomicBool) -> RpcResult {
+        self.gated(target, left, |stop| self.screen.selection(stop))
     }
 
     /// One action at a time, and only under the lease: for `target`, or for the one current

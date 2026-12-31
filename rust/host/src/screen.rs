@@ -1,24 +1,54 @@
 //! What is on the session's screen, as Windows itself tells it: the windows and which of them has
 //! the keyboard here, the elements inside them in `elements`. Reading changes nothing.
 mod elements;
+mod point;
 
-use serde::Serialize;
-use serde_json::json;
-use std::{io, mem::size_of};
+use crate::jobs::{Jobs, Unanswered};
+use point::{Asked, Question, Told};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::HashMap, io, mem::size_of, path::Path, time::Duration};
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, RECT},
+    Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT},
     Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+    System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    },
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
         WindowsAndMessaging::*,
     },
 };
 use windows_sys::core::BOOL;
-use windows_tools_core::{RpcError, RpcResult, Screen};
+use windows_tools_core::{RpcError, RpcResult, Screen, invalid};
+
+/// How long the one element at a point, or with the keyboard, is waited for: it is asked for
+/// before each click and key.
+const AT_TIME: Duration = Duration::from_millis(1000);
+/// How long the names of what is selected are waited for.
+const SELECTION_TIME: Duration = Duration::from_millis(3000);
+/// Says what is selected in the File Explorer window whose number is in `WT_WINDOW`, or with
+/// `WT_DESKTOP` on the desktop, as the shell tells it and as JSON.
+const SELECTION: &str = concat!(
+    include_str!("scripts/json.ps1"),
+    "\n",
+    include_str!("scripts/selection.ps1")
+);
 
 #[derive(Default)]
 pub struct WindowsScreen {
     elements: elements::Reader,
+    asker: point::Asker,
+    /// Runs the script that asks the shell.
+    scripts: Jobs,
+}
+
+/// `screen.at`: a point of the screen, or neither number for the element that has the keyboard.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Point {
+    x: Option<i32>,
+    y: Option<i32>,
 }
 impl Screen for WindowsScreen {
     fn windows(&self) -> RpcResult {
@@ -34,6 +64,169 @@ impl Screen for WindowsScreen {
         };
         self.elements.read(&windows, stop)
     }
+    fn at(&self, args: Value, stop: &dyn Fn() -> bool) -> RpcResult {
+        let point: Point =
+            serde_json::from_value(args).map_err(|_| invalid("Invalid point schema."))?;
+        let point = match (point.x, point.y) {
+            (Some(x), Some(y)) => Some((x, y)),
+            (None, None) => None,
+            _ => return Err(invalid("Give both x and y, or neither.")),
+        };
+        let asked = self.asker.ask(Question::At(point), AT_TIME, stop)?;
+        let _pixels = Pixels::new();
+        let (told, cut) = match asked {
+            Asked::Told(Told::At {
+                element,
+                inside,
+                window,
+                unanswered,
+            }) => (
+                Some((element, inside, window)),
+                unanswered.then_some("unanswered"),
+            ),
+            Asked::Told(_) | Asked::Unanswered => (None, Some("unanswered")),
+            Asked::Stopped => (None, Some("stopped")),
+        };
+        let (element, inside, window) = told.unwrap_or_default();
+        // The window Windows itself has a click at the point land in, or without a point a key:
+        // known without any program's answer, and not always the window the element says it is in.
+        let lands = id(match point {
+            Some((x, y)) => unsafe { WindowFromPoint(POINT { x, y }) },
+            None => unsafe { GetForegroundWindow() },
+        });
+        Ok(json!({
+            "screen": size(),
+            "element": element,
+            "inside": inside,
+            "window": window.or(lands).map(|window| shown(window as HWND)),
+            "lands": lands.map(|window| shown(window as HWND)),
+            "cut": cut,
+        }))
+    }
+    fn selection(&self, stop: &dyn Fn() -> bool) -> RpcResult {
+        let _pixels = Pixels::new();
+        let front = unsafe { GetForegroundWindow() };
+        if front.is_null() {
+            return Err(failed("No window is in front."));
+        }
+        let told = |items: Value, files: bool, cut: Option<&str>| {
+            Ok(json!({"window": shown(front), "items": items, "files": files, "cut": cut}))
+        };
+        // Files, when the keyboard is in a view of them that the shell can be asked about.
+        if let Some(desktop) = file_view(front) {
+            let given = HashMap::from([
+                ("WT_WINDOW".to_owned(), (front as usize).to_string()),
+                ("WT_DESKTOP".to_owned(), u8::from(desktop).to_string()),
+            ]);
+            match self.scripts.ask(SELECTION, given, stop) {
+                Ok(answer) => {
+                    if let Some((items, more)) = shell_items(&answer) {
+                        let files = items.iter().all(|item| item["path"].is_string());
+                        return told(json!(items), files, more.then_some("count"));
+                    }
+                }
+                Err(Unanswered::Stopped) => return told(json!([]), false, Some("stopped")),
+                Err(Unanswered::Time) => return told(json!([]), false, Some("time")),
+                Err(Unanswered::Failed(_)) => {}
+            }
+        }
+        // Else what the program itself says is selected, by name.
+        let (names, cut) = match self.asker.ask(Question::Selection, SELECTION_TIME, stop)? {
+            Asked::Told(Told::Selection {
+                names,
+                more,
+                unanswered,
+            }) => {
+                let cut = if unanswered { Some("unanswered") } else { None };
+                (names, cut.or(more.then_some("count")))
+            }
+            Asked::Told(_) | Asked::Unanswered => (Vec::new(), Some("unanswered")),
+            Asked::Stopped => (Vec::new(), Some("stopped")),
+        };
+        let items: Vec<Value> = names
+            .into_iter()
+            .map(|name| json!({"name": name, "path": null}))
+            .collect();
+        told(json!(items), false, cut)
+    }
+}
+
+/// The selected items the shell told of, and whether there are more. None when it told of no one
+/// view: the window is not File Explorer's, or has several tabs.
+fn shell_items(answer: &str) -> Option<(Vec<Value>, bool)> {
+    let said: Value = serde_json::from_str(answer).ok()?;
+    if said["views"] != 1 {
+        return None;
+    }
+    let listed = said["items"].as_array()?;
+    let named = |item: &Value| item["name"].is_string() && !item["path"].is_boolean();
+    listed
+        .iter()
+        .all(named)
+        .then(|| (listed.clone(), said["more"] == true))
+}
+
+/// Whether the keyboard is in a view of files of the front window, and if so whether that is the
+/// desktop. None for any window but File Explorer's and the desktop, and when the keyboard is
+/// elsewhere in one, as in its folder tree or address bar.
+fn file_view(front: HWND) -> Option<bool> {
+    let desktop = desktop(front);
+    if !desktop && !matches!(class(front).as_str(), "CabinetWClass" | "ExploreWClass") {
+        return None;
+    }
+    let mut of_thread = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetGUIThreadInfo(thread(front), &mut of_thread) } == 0 {
+        return None;
+    }
+    let mut within = of_thread.hwndFocus;
+    for _ in 0..32 {
+        if within.is_null() {
+            return None;
+        }
+        if class(within) == "SHELLDLL_DefView" {
+            return Some(desktop);
+        }
+        within = unsafe { GetAncestor(within, GA_PARENT) };
+    }
+    None
+}
+
+fn class(window: HWND) -> String {
+    let mut class = [0u16; 64];
+    let length = unsafe { GetClassNameW(window, class.as_mut_ptr(), 64) };
+    String::from_utf16_lossy(&class[..length as usize])
+}
+
+/// A top-level window's title: what Windows itself keeps of it, without asking its program.
+fn title(window: HWND) -> String {
+    let mut text = [0u16; 512];
+    let length = unsafe { GetWindowTextW(window, text.as_mut_ptr(), 512) };
+    String::from_utf16_lossy(&text[..length as usize])
+}
+
+/// The file name of the program a window belongs to.
+fn program(window: HWND) -> Option<String> {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process(window)) };
+    if process.is_null() {
+        return None;
+    }
+    let mut path = [0u16; 1024];
+    let mut length = path.len() as u32;
+    let told = unsafe { QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut length) };
+    unsafe { CloseHandle(process) };
+    let path = String::from_utf16_lossy(&path[..length as usize]);
+    let name = Path::new(&path).file_name()?.to_str()?.to_owned();
+    (told != 0).then_some(name)
+}
+
+/// The top-level window that `window` is or is in, by the id `screen.windows` lists it under.
+fn shown(window: HWND) -> Value {
+    let top = unsafe { GetAncestor(window, GA_ROOT) };
+    let top = if top.is_null() { window } else { top };
+    json!({"id": top as usize, "title": title(top), "process": program(top)})
 }
 
 /// While it lives, this thread is told positions in the screen's own pixels, as a screenshot
@@ -186,10 +379,7 @@ fn speck(window: HWND) -> bool {
 
 /// The desktop, behind all windows: Windows keeps its icons in either of the two.
 fn desktop(window: HWND) -> bool {
-    let mut class = [0u16; 16];
-    let length = unsafe { GetClassNameW(window, class.as_mut_ptr(), 16) };
-    let class = String::from_utf16_lossy(&class[..length as usize]);
-    class == "Progman" || class == "WorkerW"
+    matches!(class(window).as_str(), "Progman" | "WorkerW")
 }
 
 /// Whether a person would take the window for a program's: the shell's own, such as the taskbar,
@@ -254,7 +444,6 @@ fn failed(error: impl std::fmt::Display) -> RpcError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
     use std::{
         process::{Child, Command},
         thread,
@@ -281,6 +470,34 @@ $l.AccessibleName='Long';$l.Top=120;$f.Controls.Add($l);";
             let _ = self.0.wait();
         }
     }
+    /// Elsewhere on the screen than the forms of the other tests, which open at the same time.
+    const APART: &str = "$f.Left=560;";
+    /// In front again and again with the keyboard in `$c`, though other tests' forms open meanwhile.
+    const IN_FRONT: &str = "$k=New-Object Windows.Forms.Timer;$k.Interval=250;$k.Add_Tick({$f.Activate();if(-not $c.Focused){[void]$c.Focus()}});$f.Add_Shown({$k.Start()});";
+    /// One at a time for the tests that ask what is at a place or has the keyboard.
+    static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn alone() -> std::sync::MutexGuard<'static, ()> {
+        ALONE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+    /// What `ask` tells once `holds` is true of it, asked again for up to 30 seconds.
+    fn once(ask: impl Fn() -> Value, holds: impl Fn(&Value) -> bool) -> Value {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let told = ask();
+            if holds(&told) {
+                return told;
+            }
+            assert!(Instant::now() < until, "never held: {told}");
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
+    fn states(element: &Value) -> Vec<&str> {
+        let states = element["states"].as_array().unwrap().iter();
+        states.map(|state| state.as_str().unwrap()).collect()
+    }
+
     /// The form, once `more` was run on it.
     fn form_that(more: &str) -> (Program, HWND) {
         let script = FORM.replace(
@@ -332,12 +549,6 @@ $l.AccessibleName='Long';$l.Top=120;$f.Controls.Add($l);";
             }
         }
     }
-    fn title(window: HWND) -> String {
-        let mut text = [0u16; 64];
-        let length = unsafe { GetWindowTextW(window, text.as_mut_ptr(), 64) };
-        String::from_utf16_lossy(&text[..length as usize])
-    }
-
     #[test]
     fn a_window_is_listed_where_it_is_and_its_elements_are_read_without_the_password() {
         let (program, window) = form_that(LONG);
@@ -500,5 +711,255 @@ $k.Text='WT tool';$f.Add_Shown({$s.Show();$s.Size='2,2';$k.Show()});";
         );
         // One the system does not list: nothing says what is above it.
         assert_eq!(with_those_above(window(9), 7, &listed), [window(9)]);
+    }
+
+    #[test]
+    fn the_element_at_a_point_and_the_one_with_the_keyboard_are_told_with_what_they_are_in() {
+        let _alone = alone();
+        let more = "$g=New-Object Windows.Forms.Button;$g.Text='Send it';$g.Top=120;$f.Controls.Add($g);$c=$t;";
+        let (_program, window) = form_that(&format!("{APART}{more}{IN_FRONT}"));
+        let screen = WindowsScreen::default();
+        let read = elements::Reader::default()
+            .read(&[window], &|| false)
+            .unwrap();
+        let at = |name: &str| {
+            let all = read["elements"].as_array().unwrap();
+            let each = all.iter().find(|each| each["name"] == name).unwrap();
+            let middle = |low: &str, high: &str| {
+                (each[low].as_i64().unwrap() + each[high].as_i64().unwrap()) / 2
+            };
+            let point = json!({"x": middle("left", "right"), "y": middle("top", "bottom")});
+            screen.at(point, &|| false).unwrap()
+        };
+        let own = json!({"id": window as usize, "title": "WT form", "process": "powershell.exe"});
+
+        let button = at("Send it");
+        let element = &button["element"];
+        assert_eq!(
+            (&element["role"], &element["name"], &element["value"]),
+            (&json!("button"), &json!("Send it"), &Value::Null),
+            "{button}"
+        );
+        assert!(
+            element.get("depth").is_none() && element["right"].as_i64() > element["left"].as_i64()
+        );
+        assert_eq!(
+            button["inside"][0],
+            json!({"role": "window", "name": "WT form"})
+        );
+        assert_eq!((&button["window"], &button["lands"]), (&own, &own));
+        assert_eq!(
+            (&button["screen"], &button["cut"]),
+            (&read["screen"], &Value::Null)
+        );
+
+        // A password's text is left out here too.
+        let secret = at("Secret");
+        assert!(states(&secret["element"]).contains(&"password"), "{secret}");
+        assert_eq!(secret["element"]["value"], Value::Null);
+        assert!(!secret.to_string().contains("hunter2"));
+
+        // Without a point: the element that has the keyboard.
+        let typed = once(
+            || screen.at(json!({}), &|| false).unwrap(),
+            |told| told["element"]["name"] == "File name",
+        );
+        assert_eq!(
+            (&typed["element"]["role"], &typed["element"]["value"]),
+            (&json!("edit"), &json!("report.txt"))
+        );
+        assert!(states(&typed["element"]).contains(&"focused"), "{typed}");
+        assert_eq!((&typed["window"], &typed["cut"]), (&own, &Value::Null));
+        // The window in front, which takes the keys.
+        assert_eq!(typed["lands"], own);
+
+        for half in [
+            json!({"x": 5}),
+            json!({"y": 5}),
+            json!({"x": 1.5, "y": 2}),
+            json!({"at": 1}),
+        ] {
+            let refused = screen.at(half.clone(), &|| false).unwrap_err();
+            assert_eq!(refused.code, "invalid_arguments", "{half}");
+        }
+    }
+
+    #[test]
+    fn the_element_at_a_point_of_a_program_that_hangs_is_given_up_within_about_a_second() {
+        let _alone = alone();
+        let hangs = "$n=New-Object Windows.Forms.Timer;$n.Interval=500;\
+$n.Add_Tick({[Threading.Thread]::Sleep(60000)});$f.Add_Shown({$n.Start()});";
+        let (_program, window) = form_that(&format!("{APART}{hangs}"));
+        let point = {
+            let _pixels = Pixels::new();
+            let at = place(window).unwrap();
+            json!({"x": (at.left + at.right) / 2, "y": (at.top + at.bottom) / 2})
+        };
+        let screen = WindowsScreen::default();
+        // The first call of a host also starts UI Automation.
+        for _ in 0..2 {
+            let begun = Instant::now();
+            let told = screen.at(point.clone(), &|| false).unwrap();
+            let took = begun.elapsed();
+            assert!(took < Duration::from_millis(2500), "{took:?}: {told}");
+            assert_eq!(
+                (&told["cut"], &told["element"], &told["window"]["id"]),
+                (&json!("unanswered"), &Value::Null, &json!(window as usize)),
+                "{told}"
+            );
+        }
+        // A caller that stops waiting is told so at once.
+        let begun = Instant::now();
+        let stopped = screen.at(point, &|| true).unwrap();
+        assert!(begun.elapsed() < Duration::from_millis(500));
+        assert_eq!(stopped["cut"], "stopped");
+    }
+
+    #[test]
+    fn what_is_selected_where_the_keyboard_is_is_told_by_name() {
+        let _alone = alone();
+        let list = "$c=New-Object Windows.Forms.ListBox;$c.SelectionMode='MultiExtended';$c.Top=120;$c.Height=90;\
+[void]$c.Items.AddRange(@('a.txt','b.txt','c.txt'));$f.Controls.Add($c);\
+$f.Add_Shown({$c.SetSelected(0,$true);$c.SetSelected(2,$true)});";
+        let (_program, window) = form_that(&format!("{APART}{list}{IN_FRONT}"));
+        let screen = WindowsScreen::default();
+        let names = json!([{"name": "a.txt", "path": null}, {"name": "c.txt", "path": null}]);
+        let told = once(
+            || screen.selection(&|| false).unwrap(),
+            |told| told["items"] == names && told["window"]["id"] == window as usize,
+        );
+        // No program but the shell is asked for paths.
+        assert_eq!(
+            (&told["files"], &told["cut"]),
+            (&json!(false), &Value::Null)
+        );
+        assert_eq!(told["window"]["title"], "WT form");
+    }
+
+    /// A File Explorer window of the test's own, closed when the test ends.
+    struct Explorer(HWND);
+    impl Drop for Explorer {
+        fn drop(&mut self) {
+            unsafe { PostMessageW(self.0, WM_CLOSE, 0, 0) };
+        }
+    }
+    /// Selects files in a File Explorer window as a person's click would, through the shell:
+    /// `how` is 29 for this one alone, with the keyboard on it, and 1 for this one too.
+    fn select(window: HWND, name: &str, how: u32) {
+        let script = "$shell = New-Object -ComObject Shell.Application; \
+            foreach ($view in $shell.Windows()) { if ([long]$view.HWND -eq [long]$env:WT_WINDOW) { \
+            $view.Document.SelectItem($view.Document.Folder.ParseName($env:WT_NAME), [int]$env:WT_HOW) } }";
+        let ran = Command::new("powershell.exe")
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                script,
+            ])
+            .env("WT_WINDOW", (window as usize).to_string())
+            .env("WT_NAME", name)
+            .env("WT_HOW", how.to_string())
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+    }
+
+    #[test]
+    fn the_files_selected_in_file_explorer_are_told_with_their_paths() {
+        let _alone = alone();
+        let name = format!("wt-explorer-{}", std::process::id());
+        let folder = std::env::temp_dir().join(&name);
+        std::fs::create_dir_all(&folder).unwrap();
+        for file in ["chosen.txt", "other.txt"] {
+            std::fs::write(folder.join(file), "").unwrap();
+        }
+        // File Explorer hands the folder to the shell that is running and ends.
+        let _ = Command::new("explorer.exe").arg(&folder).status();
+        let found = once(
+            || {
+                let all = listed().unwrap();
+                let own = |window: &&HWND| {
+                    class(**window) == "CabinetWClass" && title(**window).contains(&name)
+                };
+                json!(all.iter().find(own).map(|window| *window as usize))
+            },
+            |found| found.is_u64(),
+        );
+        let window = found.as_u64().unwrap() as usize as HWND;
+        let _closed = Explorer(window);
+        let screen = WindowsScreen::default();
+        // In front, as a window just opened is; asked for again when another test's window opened.
+        let selection = || {
+            if unsafe { GetForegroundWindow() } != window {
+                unsafe { SetForegroundWindow(window) };
+            }
+            screen.selection(&|| false).unwrap_or_default()
+        };
+        let shown = |told: &Value| told["window"]["id"] == window as usize && told["files"] == true;
+
+        // Nothing selected yet: a view of files, and none of them.
+        let none = once(selection, shown);
+        assert_eq!((&none["items"], &none["cut"]), (&json!([]), &Value::Null));
+        assert_eq!(none["window"]["process"], "explorer.exe");
+
+        select(window, "chosen.txt", 29);
+        let one = once(selection, |told| {
+            shown(told) && told["items"].as_array().unwrap().len() == 1
+        });
+        let item = &one["items"][0];
+        let path = item["path"].as_str().unwrap().to_lowercase();
+        assert!(path.ends_with(&format!("{name}\\chosen.txt")), "{one}");
+        // As the window shows it, with or without its ending.
+        assert!(
+            item["name"].as_str().unwrap().starts_with("chosen"),
+            "{one}"
+        );
+        assert_eq!(one["cut"], Value::Null);
+
+        select(window, "other.txt", 1);
+        let two = once(selection, |told| {
+            shown(told) && told["items"].as_array().unwrap().len() == 2
+        });
+        let paths: Vec<_> = two["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["path"].as_str().unwrap().to_lowercase())
+            .collect();
+        assert!(
+            paths.iter().any(|path| path.ends_with("\\other.txt")),
+            "{two}"
+        );
+        drop(_closed);
+        thread::sleep(Duration::from_millis(500));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_shells_answer_gives_the_selection_of_one_view_only() {
+        let one = r#"{"views":1,"items":[{"name":"a.txt","path":"C:\\r\\a.txt"},{"name":"This PC","path":null}],"more":true}"#;
+        let (items, more) = shell_items(one).unwrap();
+        assert_eq!((items.len(), more), (2, true));
+        assert_eq!(items[0], json!({"name": "a.txt", "path": "C:\\r\\a.txt"}));
+        // A window with several tabs, a window that is not the shell's, and no answer.
+        for none in [
+            r#"{"views":2,"items":[],"more":false}"#,
+            r#"{"views":0,"items":[],"more":false}"#,
+            r#"{"failed":"no shell"}"#,
+            "",
+        ] {
+            assert!(shell_items(none).is_none(), "{none}");
+        }
+        // The script that asks runs in Windows PowerShell, and answers for a window that is none.
+        let given = HashMap::from([
+            ("WT_WINDOW".to_owned(), "0".to_owned()),
+            ("WT_DESKTOP".to_owned(), "0".to_owned()),
+        ]);
+        let answer = Jobs.ask(SELECTION, given, &|| false);
+        let answer = answer.unwrap_or_else(|_| panic!("the script gave no answer"));
+        let said: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(said, json!({"views": 0, "items": [], "more": false}));
+        assert!(shell_items(&answer).is_none());
     }
 }

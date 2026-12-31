@@ -11,13 +11,17 @@ What it does:
 - **Stops when control changes hands.** Commands run only while the controller holds a lease a few seconds long. When
   the controller goes quiet or hands the desktop back, the running command is stopped. The lease says only who
   controls the session: a locked or disconnected session is still the controller's until it hands it back.
+- **Tells what a step would touch.** For a controller that checks a step before it runs: what a command would run
+  by PowerShell's own parser, which files a path names and how old they are, what is at a point of the screen or has
+  the keyboard, and what is selected. These only read.
 - **Lets in one key.** One HTTPS address with one token and a pinned certificate, printed by the installer as a
   single line.
 - **Installs once, without an administrator.** It starts with no window at each sign-in.
 - **Relays browser tools, when installed.** Chrome DevTools MCP's tools, named `browser_*`, under the same lease.
 
-It is one Rust executable that offers six MCP tools, `windows_describe`, `windows_exec_run`, `windows_file_read`,
-`windows_file_write`, `windows_screen_windows` and `windows_screen_elements`, and the browser tools when they are installed.
+It is one Rust executable that offers ten MCP tools, `windows_describe`, `windows_exec_run`, `windows_exec_parse`,
+`windows_file_read`, `windows_file_write`, `windows_file_list`, `windows_screen_windows`, `windows_screen_elements`,
+`windows_screen_at` and `windows_screen_selection`, and the browser tools when they are installed.
 
 ![Architecture](docs/architecture.svg)
 
