@@ -10,7 +10,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use windows_tools_core::{Response, RpcError, RpcResult, Target};
+use windows_tools_core::{Response, RpcError, RpcResult, Target, Toolset};
 
 /// `_meta` key carrying the connector-selected target (vendor-prefixed per MCP `_meta` rules).
 pub const TARGET_META: &str = "windows-tools/target";
@@ -78,35 +78,11 @@ impl ServerHandler for Handler {
         let selected = selected_target(&ctx.meta)?;
         let args = Value::Object(request.arguments.unwrap_or_default());
         let name = request.name.to_string();
-        let result = match name.as_str() {
-            catalog::DESCRIBE => Ok(tools.describe()),
-            catalog::EXEC_RUN => {
+        let result = match (name.as_str(), own(&name)) {
+            (catalog::DESCRIBE, _) => Ok(tools.describe()),
+            (_, Some(call)) => {
                 cancellable(ctx.ct.cancelled(), move |left| {
-                    tools.run(args, selected, left)
-                })
-                .await
-            }
-            catalog::FILE_READ => {
-                cancellable(ctx.ct.cancelled(), move |left| {
-                    tools.read_file(args, selected, left)
-                })
-                .await
-            }
-            catalog::FILE_WRITE => {
-                cancellable(ctx.ct.cancelled(), move |left| {
-                    tools.write_file(args, selected, left)
-                })
-                .await
-            }
-            catalog::SCREEN_WINDOWS => {
-                cancellable(ctx.ct.cancelled(), move |left| {
-                    tools.read_windows(selected, left)
-                })
-                .await
-            }
-            catalog::SCREEN_ELEMENTS => {
-                cancellable(ctx.ct.cancelled(), move |left| {
-                    tools.read_elements(selected, left)
+                    call(&tools, args, selected, left)
                 })
                 .await
             }
@@ -122,6 +98,24 @@ impl ServerHandler for Handler {
         };
         Ok(tool_result(ctx.id.to_string(), result))
     }
+}
+
+/// One of the host's own tools that run under the lease: what the toolset does for its arguments
+/// and target, until `left` says the caller stopped waiting.
+type Own = fn(&Toolset, Value, Option<Target>, &AtomicBool) -> RpcResult;
+pub(super) fn own(name: &str) -> Option<Own> {
+    Some(match name {
+        catalog::EXEC_RUN => |tools, args, target, left| tools.run(args, target, left),
+        catalog::EXEC_PARSE => |tools, args, target, left| tools.parse(args, target, left),
+        catalog::FILE_READ => |tools, args, target, left| tools.read_file(args, target, left),
+        catalog::FILE_WRITE => |tools, args, target, left| tools.write_file(args, target, left),
+        catalog::FILE_LIST => |tools, args, target, left| tools.list_files(args, target, left),
+        catalog::SCREEN_WINDOWS => |tools, _, target, left| tools.read_windows(target, left),
+        catalog::SCREEN_ELEMENTS => |tools, _, target, left| tools.read_elements(target, left),
+        catalog::SCREEN_AT => |tools, args, target, left| tools.read_at(args, target, left),
+        catalog::SCREEN_SELECTION => |tools, _, target, left| tools.read_selection(target, left),
+        _ => return None,
+    })
 }
 
 /// Runs a call off the async threads. MCP cancels a call when its response stream closes, as

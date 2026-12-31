@@ -10,12 +10,13 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
+    Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW, GetVolumePathNameW},
     System::{
         JobObjects::*, RemoteDesktop::ProcessIdToSessionId, StationsAndDesktops::*,
-        Threading::CreateEventW,
+        Threading::CreateEventW, WindowsProgramming::DRIVE_FIXED,
     },
 };
-use windows_tools_core::{Session, Target};
+use windows_tools_core::{Disks, Session, Target};
 
 pub struct Handle(HANDLE);
 unsafe impl Send for Handle {}
@@ -170,6 +171,41 @@ impl Session for WindowsSession {
             "interactiveDesktop": accessible,
             "controlOwner": if human { "human" } else { "agent" },
         })
+    }
+}
+
+pub struct WindowsDisks;
+impl Disks for WindowsDisks {
+    /// A fixed disk of this computer with NTFS or ReFS. On those a file keeps the time it was made
+    /// when it is saved in place or copied over; a network folder or a card may keep other times.
+    fn keeps_times(&self, folder: &Path) -> bool {
+        use std::os::windows::ffi::OsStrExt;
+        // Where the folder is, through any link on the way to it.
+        let Ok(real) = std::fs::canonicalize(folder) else {
+            return false;
+        };
+        let real: Vec<u16> = real.as_os_str().encode_wide().chain([0]).collect();
+        // The disk it is on, which may be put in a folder of another.
+        let mut disk = vec![0u16; real.len() + 1];
+        let mut system = [0u16; 32];
+        let none = std::ptr::null_mut::<u32>;
+        let told = unsafe {
+            GetVolumePathNameW(real.as_ptr(), disk.as_mut_ptr(), disk.len() as u32) != 0
+                && GetDriveTypeW(disk.as_ptr()) == DRIVE_FIXED
+                && GetVolumeInformationW(
+                    disk.as_ptr(),
+                    std::ptr::null_mut(),
+                    0,
+                    none(),
+                    none(),
+                    none(),
+                    system.as_mut_ptr(),
+                    system.len() as u32,
+                ) != 0
+        };
+        let length = system.iter().position(|unit| *unit == 0).unwrap_or(0);
+        let system = String::from_utf16_lossy(&system[..length]);
+        told && matches!(system.as_str(), "NTFS" | "ReFS")
     }
 }
 
@@ -331,5 +367,20 @@ mod tests {
         // Drop must kill the reader before joining the writer; otherwise this hangs for 30s.
         drop(group);
         assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn only_a_fixed_disk_of_this_computer_is_said_to_keep_times() {
+        // The folder for temporary files is on such a disk wherever these tests run.
+        assert!(WindowsDisks.keeps_times(&std::env::temp_dir()));
+        // The same disk as another computer would be reached: it is there, and not trusted.
+        let shared = Path::new(r"\\localhost\C$\Windows");
+        assert!(
+            shared.is_dir(),
+            "the share of this computer's own disk is not reached"
+        );
+        assert!(!WindowsDisks.keeps_times(shared));
+        let gone = std::env::temp_dir().join("wt-no-such-folder");
+        assert!(!WindowsDisks.keeps_times(&gone));
     }
 }

@@ -29,7 +29,7 @@ fn main() -> Result<(), Failure> {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["--exec-worker"] => std::process::exit(jobs::exec_worker().unwrap_or_else(|error| {
+        [jobs::WORKER] => std::process::exit(jobs::exec_worker().unwrap_or_else(|error| {
             eprintln!("{error}");
             1
         })),
@@ -93,9 +93,10 @@ async fn serve(state: tls::State, address: &str) -> Result<(), Failure> {
     let tools = Arc::new(Toolset::new(
         base,
         Lease::new(LEASE),
-        Box::new(jobs::Jobs::default()),
+        Box::new(jobs::Jobs),
         Box::new(windows::WindowsSession),
         Box::new(screen::WindowsScreen::default()),
+        Arc::new(windows::WindowsDisks),
     ));
     let origin = format!("https://{address}:{}", tls::PORT);
     let adapter = mcp::Adapter::new(tools, origin, browser::relay(), &state.token);

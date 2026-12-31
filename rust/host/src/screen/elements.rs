@@ -40,9 +40,10 @@ const MAX_ALL_TEXT: usize = 1_000_000;
 const CUT_VALUE: usize = 4096;
 
 #[derive(Serialize)]
-struct Element {
-    /// How far inside its window it is: the window itself is 0.
-    depth: usize,
+pub(super) struct Element {
+    /// How far inside its window it is: the window itself is 0. Left out of one told of by itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    depth: Option<usize>,
     role: &'static str,
     name: String,
     value: Option<String>,
@@ -61,7 +62,7 @@ struct Found {
     cut: Option<&'static str>,
 }
 
-fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -122,9 +123,9 @@ impl Reader {
     }
 }
 
-struct Com;
+pub(super) struct Com;
 impl Com {
-    fn new() -> windows::core::Result<Self> {
+    pub(super) fn new() -> windows::core::Result<Self> {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok()?;
         Ok(Self)
     }
@@ -136,20 +137,28 @@ impl Drop for Com {
 }
 
 /// Whether an error says only that the element or window is gone, not that its program did not answer.
-fn gone(error: &windows::core::Error) -> bool {
+pub(super) fn gone(error: &windows::core::Error) -> bool {
     error.code().0 as u32 == UIA_E_ELEMENTNOTAVAILABLE
 }
 
-fn walk(windows: &[usize], shared: &Mutex<Found>, ended: &AtomicBool) -> windows::core::Result<()> {
-    let _pixels = Pixels::new();
-    let _com = Com::new()?;
+/// UI Automation, giving a program `answer_ms` for each question.
+pub(super) unsafe fn automation(answer_ms: u32) -> windows::core::Result<IUIAutomation> {
     unsafe {
         let automation: IUIAutomation =
             CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
         if let Ok(patient) = automation.cast::<IUIAutomation2>() {
-            patient.SetConnectionTimeout(ANSWER_MS)?;
-            patient.SetTransactionTimeout(ANSWER_MS)?;
+            patient.SetConnectionTimeout(answer_ms)?;
+            patient.SetTransactionTimeout(answer_ms)?;
         }
+        Ok(automation)
+    }
+}
+
+/// What is asked of each element in one question: all that `told` tells of it.
+pub(super) unsafe fn wanted(
+    automation: &IUIAutomation,
+) -> windows::core::Result<IUIAutomationCacheRequest> {
+    unsafe {
         let wanted = automation.CreateCacheRequest()?;
         for property in [
             UIA_ControlTypePropertyId,
@@ -180,6 +189,16 @@ fn walk(windows: &[usize], shared: &Mutex<Found>, ended: &AtomicBool) -> windows
         ] {
             wanted.AddProperty(property)?;
         }
+        Ok(wanted)
+    }
+}
+
+fn walk(windows: &[usize], shared: &Mutex<Found>, ended: &AtomicBool) -> windows::core::Result<()> {
+    let _pixels = Pixels::new();
+    let _com = Com::new()?;
+    unsafe {
+        let automation = automation(ANSWER_MS)?;
+        let wanted = wanted(&automation)?;
         let shown = automation.ControlViewCondition()?;
         let over = || ended.load(Ordering::SeqCst);
         // The next to tell of is last.
@@ -211,7 +230,7 @@ fn walk(windows: &[usize], shared: &Mutex<Found>, ended: &AtomicBool) -> windows
                     lock(shared).cut = Some("unanswered");
                 }
             };
-            let told = match told(depth, &element, &missed) {
+            let told = match told(Some(depth), &element, true, &missed) {
                 Ok(told) => told,
                 Err(error) => {
                     missed(error);
@@ -250,11 +269,14 @@ fn walk(windows: &[usize], shared: &Mutex<Found>, ended: &AtomicBool) -> windows
     }
 }
 
-/// The element as it was cached. `missed` hears why its text could not be read.
+/// The element as it was cached. With `whole`, the program is asked for the text of a document or
+/// text box that its cached value does not hold all of. `missed` hears why its text could not be
+/// read.
 #[allow(non_upper_case_globals)]
-unsafe fn told(
-    depth: usize,
+pub(super) unsafe fn told(
+    depth: Option<usize>,
     element: &IUIAutomationElement,
+    whole: bool,
     missed: &dyn Fn(windows::core::Error),
 ) -> windows::core::Result<Element> {
     unsafe {
@@ -318,7 +340,7 @@ unsafe fn told(
             value: if password {
                 None
             } else {
-                text(role, element).unwrap_or_else(|error| {
+                text(role, element, whole).unwrap_or_else(|error| {
                     missed(error);
                     None
                 })
@@ -332,18 +354,19 @@ unsafe fn told(
     }
 }
 
-fn short(text: &windows::core::BSTR) -> String {
+pub(super) fn short(text: &windows::core::BSTR) -> String {
     char::decode_utf16(text.iter().copied())
         .take(MAX_TEXT)
         .map(|character| character.unwrap_or(char::REPLACEMENT_CHARACTER))
         .collect()
 }
 
-/// What the element holds: its value, or the text of a document or text box whose value is empty or
-/// may be cut.
+/// What the element holds: its value, or with `asked` the text of a document or text box whose
+/// value is empty or may be cut.
 unsafe fn text(
     role: &str,
     element: &IUIAutomationElement,
+    asked: bool,
 ) -> windows::core::Result<Option<String>> {
     unsafe {
         let value = element
@@ -353,7 +376,7 @@ unsafe fn text(
             .unwrap_or_default();
         let whole = !value.is_empty() && value.chars().count() < CUT_VALUE;
         let value = (!value.is_empty()).then_some(value);
-        if whole || role != "document" && role != "edit" {
+        if whole || !asked || role != "document" && role != "edit" {
             return Ok(value);
         }
         if let Some(cut) = &value
@@ -401,7 +424,7 @@ unsafe fn window_text(element: &IUIAutomationElement) -> Option<String> {
 }
 
 #[allow(non_upper_case_globals)]
-fn role(kind: UIA_CONTROLTYPE_ID) -> &'static str {
+pub(super) fn role(kind: UIA_CONTROLTYPE_ID) -> &'static str {
     match kind {
         UIA_ButtonControlTypeId => "button",
         UIA_CalendarControlTypeId => "calendar",

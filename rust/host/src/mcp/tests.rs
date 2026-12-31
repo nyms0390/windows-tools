@@ -1,12 +1,19 @@
 use super::*;
-use windows_tools_core::{Execution, Lease, RpcResult, Screen, Session, Target};
+use windows_tools_core::{Disks, Execution, Lease, RpcResult, Screen, Session, Target};
 
 const TOKEN: &str = "a-token-of-at-least-thirty-two-characters";
 
 struct Native;
+/// What a call reached, with what it was given.
+fn reached(what: &str, args: serde_json::Value) -> RpcResult {
+    Ok(serde_json::json!({"reached": what, "given": args}))
+}
 impl Execution for Native {
-    fn run(&self, _: serde_json::Value, _: &dyn Fn() -> bool) -> RpcResult {
-        Ok(serde_json::json!({}))
+    fn run(&self, args: serde_json::Value, _: &dyn Fn() -> bool) -> RpcResult {
+        reached("run", args)
+    }
+    fn parse(&self, args: serde_json::Value, _: &dyn Fn() -> bool) -> RpcResult {
+        reached("parse", args)
     }
 }
 impl Session for Native {
@@ -16,10 +23,84 @@ impl Session for Native {
 }
 impl Screen for Native {
     fn windows(&self) -> RpcResult {
-        Ok(serde_json::json!({}))
+        reached("windows", serde_json::Value::Null)
     }
     fn elements(&self, _: &dyn Fn() -> bool) -> RpcResult {
-        Ok(serde_json::json!({}))
+        reached("elements", serde_json::Value::Null)
+    }
+    fn at(&self, args: serde_json::Value, _: &dyn Fn() -> bool) -> RpcResult {
+        reached("at", args)
+    }
+    fn selection(&self, _: &dyn Fn() -> bool) -> RpcResult {
+        reached("selection", serde_json::Value::Null)
+    }
+}
+impl Disks for Native {
+    fn keeps_times(&self, _: &std::path::Path) -> bool {
+        true
+    }
+}
+
+#[test]
+fn each_of_the_hosts_tools_reaches_its_own_call_with_its_arguments() {
+    let base = Target {
+        host_instance: "instance".into(),
+        control_epoch: 0,
+    };
+    let lease = Lease::new(std::time::Duration::from_secs(5));
+    let tools = Toolset::new(
+        base,
+        lease,
+        Box::new(Native),
+        Box::new(Native),
+        Box::new(Native),
+        Arc::new(Native),
+    );
+    tools
+        .control(windows_tools_core::Control::Resume, &tools.target())
+        .unwrap();
+    let left = std::sync::atomic::AtomicBool::new(false);
+    let call = |name: &str| {
+        let given = serde_json::json!({"for": name});
+        handler::own(name).unwrap()(&tools, given, None, &left)
+    };
+    for (name, what, given) in [
+        (catalog::EXEC_RUN, "run", true),
+        (catalog::EXEC_PARSE, "parse", true),
+        (catalog::SCREEN_WINDOWS, "windows", false),
+        (catalog::SCREEN_ELEMENTS, "elements", false),
+        (catalog::SCREEN_AT, "at", true),
+        (catalog::SCREEN_SELECTION, "selection", false),
+    ] {
+        let told = call(name).unwrap();
+        let given = if given {
+            serde_json::json!({"for": name})
+        } else {
+            serde_json::Value::Null
+        };
+        assert_eq!(
+            told,
+            serde_json::json!({"reached": what, "given": given}),
+            "{name}"
+        );
+    }
+    // The calls on files are the host's own: each says which of them refused these arguments.
+    for (name, said) in [
+        (catalog::FILE_READ, "Invalid read schema."),
+        (catalog::FILE_WRITE, "Invalid write schema."),
+        (catalog::FILE_LIST, "Invalid list schema."),
+    ] {
+        assert_eq!(call(name).unwrap_err().message, said, "{name}");
+    }
+    // Describing needs no lease, and no other name is a tool of the host's own.
+    assert!(handler::own(catalog::DESCRIBE).is_none());
+    assert!(handler::own("windows_exec_other").is_none());
+    for tool in catalog::TOOLS.iter() {
+        let name = tool.name.as_ref();
+        assert!(
+            name == catalog::DESCRIBE || handler::own(name).is_some(),
+            "{name}"
+        );
     }
 }
 
@@ -36,6 +117,7 @@ fn only_the_token_is_let_in() {
         Box::new(Native),
         Box::new(Native),
         Box::new(Native),
+        Arc::new(Native),
     ));
     let a = Adapter::new(tools, "https://127.0.0.1:8767".into(), None, TOKEN);
     assert!(a.authenticated(TOKEN));
@@ -53,10 +135,14 @@ fn the_tool_list_is_the_hosts_own_tools_in_order() {
         [
             "windows_describe",
             "windows_exec_run",
+            "windows_exec_parse",
             "windows_file_read",
             "windows_file_write",
+            "windows_file_list",
             "windows_screen_windows",
-            "windows_screen_elements"
+            "windows_screen_elements",
+            "windows_screen_at",
+            "windows_screen_selection"
         ]
     );
     let schema = serde_json::to_value(&catalog::TOOLS[1].input_schema).unwrap();
@@ -77,6 +163,7 @@ fn status(head: &str, body: &str) -> u16 {
         Box::new(Native),
         Box::new(Native),
         Box::new(Native),
+        Arc::new(Native),
     ));
     let adapter = Adapter::new(tools, "https://127.0.0.1:8767".into(), None, TOKEN);
     let runtime = tokio::runtime::Runtime::new().unwrap();

@@ -97,6 +97,94 @@ def check_screen(client: Client) -> list[str]:
             f"{len(read['elements'])} elements are read"]
 
 
+def check_facts(client: Client) -> list[str]:
+    """exec.parse, file.list, screen.at and screen.selection: what a step would touch, read before it runs."""
+    passed = []
+
+    def timed(tool: str, arguments: dict) -> tuple[dict, int]:
+        began = time.monotonic()
+        result = client.call(tool, arguments)
+        return result, round((time.monotonic() - began) * 1000)
+
+    marker = '$env:TEMP\\wt-acceptance-parsed.txt'
+    told, took = timed('windows_exec_parse', {'command': 'del *.txt -Recurse > out.txt'})
+    assert told == {
+        'commands': [{'name': 'del', 'resolved': 'Remove-Item', 'kind': 'cmdlet', 'arguments': [
+            {'parameter': None, 'text': '*.txt', 'constant': True},
+            {'parameter': 'Recurse', 'text': None, 'constant': True}]}],
+        'redirects': [{'to': 'out.txt', 'append': False, 'constant': True}], 'dynamic': [], 'errors': [],
+        'reports': ['member_call', 'command_expression', 'invoke_expression', 'assignment_to_drive', 'type_definition',
+                    'assignment', 'splat', 'expression_input', 'variable', 'other']}, told
+    risky = client.call('windows_exec_parse', {'command': f"\"$('ran' | Set-Content {marker})\"; [IO.File]::Delete('x')"})
+    assert [each['resolved'] for each in risky['commands']] == ['Set-Content'] and 'member_call' in risky['dynamic'], risky
+    assert client.run(f'Test-Path {marker}')['output'].strip() == 'False'
+    expect_error(lambda: client.call('windows_exec_parse', {'command': 'using module NoSuchModule'}), 'parse_error')
+    for text, reason in [("foreach ($env:WT_ACCEPTANCE in 'set') { }", 'assignment_to_drive'),
+                         ('Get-Item x | % Delete', 'member_call'), ('Get-Item $path', 'variable'),
+                         ("'x' | Get-Item", 'expression_input'), ('$n = 1', 'assignment'), ('Get-Item @given', 'splat')]:
+        found = client.call('windows_exec_parse', {'command': text})['dynamic']
+        assert reason in found, (text, found)
+    assert client.call('windows_exec_parse', {'command': 'Get-Item x | Select-Object Name'})['dynamic'] == []
+    passed.append(f'A command is told of by its parser and not run ({took} ms)')
+
+    home = client.run('$env:USERPROFILE')['output'].strip()
+    folder = f'{home}\\windows-tools-acceptance'
+    client.run(f"New-Item -ItemType Directory -Force '{folder}\\sub' | Out-Null; "
+               f"'twelve bytes' | Set-Content -NoNewline '{folder}\\a.txt'; '' | Set-Content '{folder}\\sub\\b.txt'")
+    listed, took = timed('windows_file_list', {'paths': ['*.txt', 'none.txt', 'sub'], 'from': folder, 'deep': True})
+    assert [item['path'] for item in listed['items']] == [
+        f'{folder}\\a.txt', f'{folder}\\sub', f'{folder}\\sub\\b.txt'], listed
+    first = listed['items'][0]
+    assert first['size'] == 12 and not first['folder'] and not first['link'], first
+    assert 0 <= first['madeMsAgo'] < 60000 and 0 <= first['writtenMsAgo'] < 60000, first
+    assert listed['missing'] == [f'{folder}\\none.txt'] and listed['told'] is True and listed['cut'] is None, listed
+    expect_error(lambda: client.call('windows_file_list', {'paths': ['\\\\server.example.test\\share\\a.txt']}),
+                 'invalid_arguments')
+    # PowerShell reads this one as a.txt, whatever the pattern finds: the host does not guess.
+    expect_error(lambda: client.call('windows_file_list', {'paths': ['none*\\..\\a.txt'], 'from': folder}),
+                 'invalid_arguments')
+    passed.append(f'The files paths name are listed with their ages, and another computer is not asked ({took} ms)')
+
+    seen = client.call('windows_screen_windows', {})
+    typed, took = timed('windows_screen_at', {})
+    assert typed['screen'] == seen['screen'] and typed['cut'] in (None, 'unanswered'), typed
+    # A key lands in the window in front, as the list of windows names it.
+    assert (typed['lands'] or {}).get('id') == seen['front'], (typed, seen['front'])
+    top = seen['windows'][0] if seen['windows'] else None
+    if top:
+        point = {'x': (top['left'] + top['right']) // 2, 'y': (top['top'] + top['bottom']) // 2}
+        under, took = timed('windows_screen_at', point)
+        # The middle of the window on top is in it, and its program tells of something there.
+        assert under['lands'] and under['lands']['id'] == top['id'], (under, top)
+        assert under['cut'] == 'unanswered' or (under['element'] and under['window']['id'] == top['id']), under
+        assert isinstance(under['inside'], list), under
+    expect_error(lambda: client.call('windows_screen_at', {'x': 1}), 'invalid_arguments')
+    passed.append(f'The element at a point and the one with the keyboard are read ({took} ms)')
+
+    # A File Explorer window on the folder, with one file selected in it as a click would.
+    shell = ("$view = (New-Object -ComObject Shell.Application).Windows() | "
+             f"Where-Object {{ $_.Document.Folder.Self.Path -eq '{folder}' }} | Select-Object -First 1; ")
+    client.run(f"explorer.exe '{folder}'")
+    chosen, took, until = None, 0, time.monotonic() + 30
+    while time.monotonic() < until:
+        client.run(shell + "if ($view) { $view.Document.SelectItem($view.Document.Folder.ParseName('a.txt'), 29) }")
+        try:
+            chosen, took = timed('windows_screen_selection', {})
+        except HostError as error:  # no window is in front yet
+            chosen = {'error': error.code, 'files': False, 'items': []}
+        if chosen['files'] and chosen['items']:
+            break
+        time.sleep(1)
+    client.run(shell + "if ($view) { $view.Quit() }; Start-Sleep -Milliseconds 500; "
+               f"Remove-Item -Recurse -LiteralPath '{folder}'")
+    # It has to be in front with the keyboard in its files: what was read last says what was there.
+    assert chosen and chosen['files'] is True and chosen.get('cut') is None, chosen
+    assert [item['path'].lower() for item in chosen['items']] == [f'{folder}\\a.txt'.lower()], chosen
+    assert chosen['window']['process'].lower() == 'explorer.exe', chosen
+    passed.append(f'The file selected in File Explorer is told with its path ({took} ms)')
+    return passed
+
+
 def check_lease(make) -> list[str]:
     """Who may run a command, and what ends one. `make()` gives a fresh client."""
     passed = []
@@ -105,8 +193,9 @@ def check_lease(make) -> list[str]:
     stranger.token = '0' * 64
     assert stranger.post('/mcp', {'jsonrpc': '2.0', 'id': 'x', 'method': 'tools/list', 'params': {}})[0] == 401
     assert sorted(tool['name'] for tool in client.tools()) == [
-        'windows_describe', 'windows_exec_run', 'windows_file_read', 'windows_file_write',
-        'windows_screen_elements', 'windows_screen_windows']
+        'windows_describe', 'windows_exec_parse', 'windows_exec_run', 'windows_file_list', 'windows_file_read',
+        'windows_file_write', 'windows_screen_at', 'windows_screen_elements', 'windows_screen_selection',
+        'windows_screen_windows']
     passed.append('A wrong token is refused, and the tool list is the host\'s own tools')
 
     assert client.describe()['controlOwner'] == 'human'
@@ -183,6 +272,7 @@ def main(argv=None):
         passed += check_run(held)
         passed += check_files(held)
         passed += check_screen(held)
+        passed += check_facts(held)
     print(json.dumps(passed, ensure_ascii=False, indent=1))
 
 
